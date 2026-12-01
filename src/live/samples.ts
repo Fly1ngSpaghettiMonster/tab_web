@@ -13,6 +13,8 @@ export type SessionInfo = {
   /** Set once the share is closed (only the admin dashboard sees closed sessions). */
   closedAt?: string | null;
   closeReason?: string | null;
+  /** Set while the phone has paused the trip. */
+  pausedAt?: string | null;
 };
 
 export type Snapshot = { session: SessionInfo; samples: SampleDto[] };

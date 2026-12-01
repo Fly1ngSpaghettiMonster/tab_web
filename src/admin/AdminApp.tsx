@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Message, Viewer } from '../App';
 import { VersionMark } from '../components/VersionMark';
@@ -14,10 +14,12 @@ const STATUS: Record<string, { label: string; className: string }> = {
   live: { label: 'Live', className: 'chip-live' },
   ended: { label: 'Ended', className: 'chip-ended' },
   revoked: { label: 'Stopped', className: 'chip-ended' },
+  paused: { label: 'Paused', className: 'chip-paused' },
+  uploaded: { label: 'Uploaded', className: 'chip-ended' },
   expired: { label: 'Expired', className: 'chip-expired' },
 };
 
-const statusOf = (s: AdminSession) => (s.closedAt == null ? STATUS.live : (STATUS[s.closeReason ?? 'ended'] ?? STATUS.ended));
+const statusOf = (s: AdminSession) => (s.closedAt == null ? (s.pausedAt ? STATUS.paused : STATUS.live) : (STATUS[s.closeReason ?? 'ended'] ?? STATUS.ended));
 
 /**
  * Admin dashboard: every journey in the database, shared right now or not, with the same live
@@ -30,9 +32,21 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
   const [unauthorized, setUnauthorized] = useState(false);
   const [filter, setFilter] = useState('');
 
+  // A closed journey is loaded once. When the phone resumes it or uploads missing samples later, the
+  // open viewer is loaded again.
+  const [revision, setRevision] = useState(0);
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
+  const knownRef = useRef(new Map<string, AdminSession>());
+
   const load = useCallback(async () => {
     try {
-      setSessions(await fetchAdminSessions(adminKey));
+      const next = await fetchAdminSessions(adminKey);
+      const before = knownRef.current.get(selectedRef.current ?? '');
+      const after = next.find((s) => s.sessionId === selectedRef.current);
+      if (before?.closedAt && after && (!after.closedAt || after.sampleCount !== before.sampleCount)) setRevision((r) => r + 1);
+      knownRef.current = new Map(next.map((s) => [s.sessionId, s]));
+      setSessions(next);
       setError(null);
     } catch (e) {
       if (e instanceof UnauthorizedError) {
@@ -115,7 +129,7 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
       <main className="admin-main">
         {selectedId ? (
           <Viewer
-            key={selectedId}
+            key={`${selectedId} ${revision}`}
             join={{ method: 'AdminJoin', args: [adminKey, selectedId] }}
             notFound="This journey is not in the database (it may have passed the retention period)."
             controls={

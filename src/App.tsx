@@ -103,7 +103,7 @@ function TokenGate({ token, onAdmin }: { token: string; onAdmin: () => void }) {
 }
 
 export function Viewer({ join, controls, notFound }: { join: JoinSpec; controls?: ReactNode; notFound?: string }) {
-  const { status, session, samples, closeReason } = useLiveSession(join);
+  const { status, samples, closeReason } = useLiveSession(join);
   // Timeline position; null = follow the latest position.
   const [cursorMs, setCursorMs] = useState<number | null>(null);
   // Smoothed like the app's trip review once the trip has ended or while looking back; forward
@@ -157,8 +157,8 @@ export function Viewer({ join, controls, notFound }: { join: JoinSpec; controls?
       longitude: latest?.longitude ?? last.longitude,
       accuracyMeters: last.accuracyMeters,
       bearing: liveBearing(samples),
-      // Same value as the Speed tile: the latest raw GPS speed, nothing once the trip has ended.
-      speedMps: status === 'ended' ? null : last.speedMps,
+      // Same value as the Speed tile: the latest raw GPS speed, nothing once the trip is paused or has ended.
+      speedMps: status === 'ended' || status === 'paused' ? null : last.speedMps,
     };
   }
 
@@ -205,7 +205,7 @@ export function Viewer({ join, controls, notFound }: { join: JoinSpec; controls?
       />
       <div className="hud">
         <div className="hud-left">
-          <StatusCard cardRef={cardRef} status={status} samples={samples} startedAtUtc={session?.startedAtUtc ?? null} />
+          <StatusCard cardRef={cardRef} status={status} samples={samples} />
           <VersionMark />
         </div>
         <div className="top-center">
@@ -269,6 +269,7 @@ const MAX_PLAYBACK_LAG_MS = 3000;
 const PILL_TEXT: Record<LiveStatus, string> = {
   connecting: 'Connecting…',
   live: '● LIVE',
+  paused: 'PAUSED',
   reconnecting: 'Reconnecting…',
   ended: 'ENDED',
   'not-found': '',

@@ -6,7 +6,7 @@ This is the browser page behind a TAB share link (`https://tab.aabder.xyz/view#<
   - The trip is played back about 2 s behind the newest fix, as in the app. The car therefore moves continuously and at an even speed instead of stopping at every fix, and the route is drawn exactly up to the car. The camera stays locked on it.
   - Zooming keeps the lock.
   - Panning the map releases it, and a **Recenter** button appears at the top to lock on again.
-- **Status card:** speed, distance, time, average, moving average and max, computed live.
+- **Status card:** speed, distance, time, average, moving average and max, computed live. Pauses count neither as time nor as distance, and while the trip is paused the figures stand still.
 - **Timeline:** drag it to step back through the trip. The map moves the car to that moment and shows the analytics at that point in a popup. The car stays there when you let go, while the live data keeps coming in.
   - The **LIVE** badge at the top of the page becomes **Go live** while you're looking back.
   - Pressing **Go live** jumps to the current position and follows it again.

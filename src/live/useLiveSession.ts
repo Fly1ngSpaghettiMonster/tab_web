@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import type { GpsSample } from '../geo/stats';
 import { mergeSamples, type SampleDto, type SessionInfo, type Snapshot } from './samples';
 
-export type LiveStatus = 'connecting' | 'live' | 'reconnecting' | 'ended' | 'not-found';
+export type LiveStatus = 'connecting' | 'live' | 'paused' | 'reconnecting' | 'ended' | 'not-found';
 
 export type LiveSession = {
   status: LiveStatus;
@@ -44,6 +44,9 @@ export function useLiveSession(spec: JoinSpec): LiveSession {
     conn.on('Samples', (batch: SampleDto[]) => {
       update((s) => ({ ...s, samples: mergeSamples(s.samples, batch) }));
     });
+    // The link stays valid during a pause.
+    conn.on('SessionPaused', () => update((s) => (s.status === 'live' ? { ...s, status: 'paused' } : s)));
+    conn.on('SessionResumed', () => update((s) => (s.status === 'paused' ? { ...s, status: 'live' } : s)));
     conn.on('SessionClosed', (reason: string) => {
       ended = true;
       update((s) => ({ ...s, status: 'ended', closeReason: reason }));
@@ -60,7 +63,7 @@ export function useLiveSession(spec: JoinSpec): LiveSession {
           await conn.stop();
           return;
         }
-        update((s) => ({ ...s, status: 'live', session: snap.session, samples: mergeSamples(s.samples, snap.samples) }));
+        update((s) => ({ ...s, status: snap.session.pausedAt ? 'paused' : 'live', session: snap.session, samples: mergeSamples(s.samples, snap.samples) }));
       } catch (e) {
         const message = String((e as Error)?.message ?? e);
         if (!message.includes('not-found') && !message.includes('unauthorized')) return; // connection trouble: automatic reconnect retries

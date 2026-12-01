@@ -63,27 +63,33 @@ export function SpeedGraph({ height, track, stops, startMs, endMs, cursorMs, onS
   const series = useMemo(() => {
     const n = track.points.length;
     const buckets = Math.max(2, Math.round(plotW * 2));
-    const out: { t: number; kmh: number }[] = [];
+    // `start`: first point of a part; the line is broken at pauses.
+    const out: { t: number; kmh: number; start: boolean }[] = [];
+    const startsPart = (i: number) => i === 0 || track.points[i].sample.segment !== track.points[i - 1].sample.segment;
     if (n <= buckets) {
-      for (let i = 0; i < n; i++) out.push({ t: track.times[i], kmh: track.points[i].speedMps * 3.6 });
+      for (let i = 0; i < n; i++) out.push({ t: track.times[i], kmh: track.points[i].speedMps * 3.6, start: startsPart(i) });
       return out;
     }
     let bucket = -1;
     let sumT = 0;
     let sumV = 0;
     let count = 0;
+    let start = true;
     for (let i = 0; i < n; i++) {
       const b = Math.min(buckets - 1, Math.floor(((track.times[i] - startMs) / span) * buckets));
-      if (b !== bucket && count > 0) {
-        out.push({ t: sumT / count, kmh: sumV / count });
+      const newPart = startsPart(i);
+      if ((b !== bucket || newPart) && count > 0) {
+        out.push({ t: sumT / count, kmh: sumV / count, start });
         sumT = sumV = count = 0;
+        start = false;
       }
+      if (newPart) start = true;
       bucket = b;
       sumT += track.times[i];
       sumV += track.points[i].speedMps * 3.6;
       count++;
     }
-    if (count > 0) out.push({ t: sumT / count, kmh: sumV / count });
+    if (count > 0) out.push({ t: sumT / count, kmh: sumV / count, start });
     return out;
   }, [track, plotW, startMs, span]);
 
@@ -92,7 +98,7 @@ export function SpeedGraph({ height, track, stops, startMs, endMs, cursorMs, onS
   const yMax = Math.max(step, Math.ceil(Math.max(dataMax, 10) / step) * step);
   const x = (t: number) => PAD.left + ((t - startMs) / span) * plotW;
   const y = (kmh: number) => PAD.top + plotH - (Math.min(kmh, yMax) / yMax) * plotH;
-  const path = series.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.kmh).toFixed(1)}`).join('');
+  const path = series.map((p) => `${p.start ? 'M' : 'L'}${x(p.t).toFixed(1)},${y(p.kmh).toFixed(1)}`).join('');
 
   const ticks: number[] = [];
   for (let v = 0; v <= yMax; v += step) ticks.push(v);

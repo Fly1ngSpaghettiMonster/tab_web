@@ -59,11 +59,13 @@ App
 
 The phone sends each GPS fix unchanged as a `SampleDto` (`src/live/samples.ts`; same fields as `GpsSample` in `src/geo/track.ts`):
 
-`sequence`, `timestampUtc`, `latitude`, `longitude`, `speedMps`, `accuracyMeters`, `altitudeMeters`, `heading`, `provider`, `satellitesUsed`, `satellitesInView`, `speedAccuracyMps`, `bearingAccuracyDeg`.
+`sequence`, `segment`, `timestampUtc`, `latitude`, `longitude`, `speedMps`, `accuracyMeters`, `altitudeMeters`, `heading`, `provider`, `satellitesUsed`, `satellitesInView`, `speedAccuracyMps`, `bearingAccuracyDeg`.
 
 `sequence` increases by one per fix within a trip and is the identity of a sample. `mergeSamples(known, incoming)` adds new samples by sequence, ignores duplicates and keeps the array sorted. All de-duplication in the viewer relies on this.
 
-`SessionInfo` describes the share: `sessionId`, `startedAtUtc`, `locationSource`, `createdAt`, `lastSeenAt`, `lastSequence`, and for closed sessions (admin only) `closedAt` and `closeReason`.
+`segment` is the part of the trip: 0 at first, one more after each pause. Between two segments the track filter starts over, and neither distance nor time is added. The jump is drawn like any GPS gap.
+
+`SessionInfo` describes the share: `sessionId`, `startedAtUtc`, `locationSource`, `createdAt`, `lastSeenAt`, `lastSequence`, and for closed sessions (admin only) `closedAt` and `closeReason`. `pausedAt` is set while the trip is paused.
 
 ## 4. Live connection (`src/live/useLiveSession.ts`)
 
@@ -82,6 +84,7 @@ After that the server pushes:
 | --- | --- | --- |
 | `Samples` | newly stored samples, by sequence | merged into `samples`; everything downstream recalculates |
 | `SessionClosed` | `ended`, `revoked` or `expired` | status becomes `ended`; the banner shows the reason |
+| `SessionPaused` / `SessionResumed` | none | status becomes `paused` / `live`; the link keeps working |
 
 The server sends only samples that were actually inserted, so retries by the phone don't reach viewers twice.
 
@@ -91,6 +94,7 @@ The hook returns `{ status, session, samples, closeReason }`. `status` is one of
 | --- | --- | --- |
 | `connecting` | first connection not yet up | amber "Connecting…" pill |
 | `live` | joined, receiving events | red "● LIVE" pill |
+| `paused` | the phone paused the trip | amber "PAUSED" pill; the figures stand still |
 | `reconnecting` | connection lost, retrying | amber "Reconnecting…" pill |
 | `ended` | share closed (or admin opened a finished trip) | "ENDED" pill + banner |
 | `not-found` | unknown token, or the share was already closed when the page opened | "Link not available" screen |
@@ -104,7 +108,8 @@ Several layers keep the viewer going:
 3. **Filling the gap.** After a successful reconnect the hook calls `Join`/`AdminJoin` again. The new snapshot contains everything, including samples sent while the viewer was offline, and `mergeSamples` adds only the missing ones. Nothing is requested "since sequence N"; the snapshot is the single source of truth.
 4. **Connection closed for good, or the first start failed.** If SignalR gives up or the very first `start()` fails, the hook schedules a fresh start every 5 s until it works.
 5. **Share closed while away.** If the re-join answers `not-found` (or `unauthorized`), the hook stops. With data already shown, the status becomes `ended` and the trip stays visible; without data, the "Link not available" screen appears.
-6. **Share closed while connected.** The server sends `SessionClosed` and then disconnects viewers. The hook marks the session ended first, so the disconnect doesn't trigger reconnect attempts.
+6. **Trip resumed after it ended.** The link works again, but a page already showing "ENDED" has to be reloaded.
+7. **Share closed while connected.** The server sends `SessionClosed` and then disconnects viewers. The hook marks the session ended first, so the disconnect doesn't trigger reconnect attempts.
 
 Errors other than `not-found`/`unauthorized` from `Join` are treated as connection trouble and left to the reconnect logic.
 
@@ -184,7 +189,7 @@ Live with playback (§6.3), only its accuracy and speed are used; the car's plac
 - **Live:**
   - if the newest sample made it into the track, its **filtered** position (held still while standing still), like the app's arrow; otherwise the newest raw fix (e.g. a coarse fix inside a tunnel);
   - the bearing is the last `heading` from a sample moving at least 1 m/s (`liveBearing`), so the arrow doesn't spin while stopped;
-  - the speed is the newest raw `speedMps` (same as the Speed tile), hidden once the trip has ended.
+  - the speed is the newest raw `speedMps` (same as the Speed tile), hidden while the trip is paused and once it has ended.
 - **Scrubbing:** the track point at the cursor with its filtered position, bearing and speed.
 
 ### 6.3 Smooth movement: live playback (`src/geo/playback.ts`)
@@ -215,18 +220,18 @@ New fixes arrive about once a second. Gliding the car to each new fix makes it s
 
 ## 7. Statistics (`src/components/StatusCard.tsx`, `src/geo/stats.ts`)
 
-The status card always shows the **whole trip up to now** and is never affected by the timeline. It re-renders every second while the trip is live.
+The status card always shows the **whole trip up to now** and is never affected by the timeline. It re-renders every second while the trip is live, but not while it is paused.
 
 | Tile | Calculation |
 | --- | --- |
-| Speed | newest raw `speedMps` ("–" once ended) |
+| Speed | newest raw `speedMps` ("–" while paused and once ended) |
 | Distance | sum of `segmentMeters` of the filtered track (no distance while standing still), plus stretches before the first / after the last accurate fix |
-| Time | from `startedAtUtc` to now (to the last fix once ended) |
-| Avg | distance ÷ total elapsed time, stops included |
+| Time | length of all parts of the trip, pauses left out; the last part runs to now (to the last fix while paused and once ended) |
+| Avg | distance ÷ time, stops included, pauses left out |
 | Moving avg | distance ÷ time spent moving (≥ 1 km/h per fix, or enough distance since the previous fix, which counts a tunnel as moving) |
 | Max | highest filtered speed among fixes whose `speedAccuracyMps` ≤ 3 m/s |
 
-The footer shows "Last fix N s ago · ±accuracy", or "Last fix at HH:MM:SS" once ended. Clock times use 24-hour format (`src/time.ts`); durations use `formatDuration` (`HH:MM:SS`).
+The footer shows "Last fix N s ago · ±accuracy", or "Last fix at HH:MM:SS" while paused and once ended. Clock times use 24-hour format (`src/time.ts`); durations use `formatDuration` (`HH:MM:SS`).
 
 ## 8. Timeline and scrubbing (`src/components/Timeline.tsx`)
 
@@ -287,7 +292,8 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 - **`adminApi.ts`:** `GET /api/admin/sessions` with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
 - **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#admin/<id>`, so Back returns to the list. On narrow screens only one side is shown, with a **← Journeys** pill to go back.
 - **Open journeys** update live. Admins aren't tracked as viewers, so closing a share doesn't disconnect them.
-- **Closed journeys** load once (`closedAt` set in the snapshot) and show as ended.
+- **Closed journeys** load once (`closedAt` set in the snapshot) and show as ended. When the list shows that the open one was resumed, or got more samples by a later upload, it is loaded again.
+- **Uploaded** journeys were never shared live: the phone sent them after the trip.
 - **Key rejected later** (e.g. after a change): the key is cleared from storage and a message is shown.
 
 ## 12. Build and serving

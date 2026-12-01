@@ -11,6 +11,7 @@ export type AdminSession = {
   sampleCount: number;
   firstSampleUtc: string | null;
   lastSampleUtc: string | null;
+  pausedAt: string | null;
 };
 
 const STORAGE_KEY = 'tab.adminKey';
