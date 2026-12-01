@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Message, Viewer } from '../App';
+import { VersionMark } from '../components/VersionMark';
 import { formatDuration } from '../geo/stats';
 import { clockShort } from '../time';
 import { clearAdminKey, fetchAdminSessions, UnauthorizedError, type AdminSession } from './adminApi';
@@ -108,6 +109,8 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
           })}
           {sessions && shown.length === 0 && <li className="muted small admin-none">{sessions.length ? 'No journey matches.' : 'No journeys stored yet.'}</li>}
         </ul>
+        {/* With a journey open, the viewer shows it. */}
+        {!selectedId && <VersionMark />}
       </aside>
       <main className="admin-main">
         {selectedId ? (

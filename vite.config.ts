@@ -13,6 +13,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': backend,
+      '/health': backend,
       '/hubs': { target: backend, ws: true },
     },
   },

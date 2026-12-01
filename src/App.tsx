@@ -4,6 +4,7 @@ import { LiveMap, type MapPosition } from './components/LiveMap';
 import { SpeedGraph } from './components/SpeedGraph';
 import { StatusCard } from './components/StatusCard';
 import { Timeline } from './components/Timeline';
+import { VersionMark } from './components/VersionMark';
 import { speedScale } from './geo/speedColors';
 import { computeStats, formatDuration, km, kmh, type GpsSample } from './geo/stats';
 import { buildTrack, indexAt, liveBearing, splitRoute } from './live/track';
@@ -81,7 +82,13 @@ function TokenGate({ token, onAdmin }: { token: string; onAdmin: () => void }) {
       cancelled = true;
     };
   }, [token, attempt]);
-  if (kind === 'checking') return null;
+  if (kind === 'checking') {
+    return (
+      <div className="message">
+        <VersionMark />
+      </div>
+    );
+  }
   if (kind === 'error') {
     return (
       <Message title="Could not open the link">
@@ -197,7 +204,10 @@ export function Viewer({ join, controls, notFound }: { join: JoinSpec; controls?
         popup={popup}
       />
       <div className="hud">
-        <StatusCard cardRef={cardRef} status={status} samples={samples} startedAtUtc={session?.startedAtUtc ?? null} />
+        <div className="hud-left">
+          <StatusCard cardRef={cardRef} status={status} samples={samples} startedAtUtc={session?.startedAtUtc ?? null} />
+          <VersionMark />
+        </div>
         <div className="top-center">
           {controls}
           {scrubbing ? (
@@ -317,6 +327,7 @@ export function Message({ title, children }: { title: string; children: ReactNod
       <div className="brand big">TAB</div>
       <h1>{title}</h1>
       <p className="muted">{children}</p>
+      <VersionMark />
     </div>
   );
 }

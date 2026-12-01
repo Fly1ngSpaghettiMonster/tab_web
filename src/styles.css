@@ -34,12 +34,17 @@ body { background: var(--surface); }
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: start;
 }
 .hud > * { pointer-events: auto; }
+/* The card with the version mark below it; the map stays draggable around the card. */
+.hud > .hud-left {
+  grid-column: 1; justify-self: start; width: var(--side-w); pointer-events: none;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.hud-left > .card { pointer-events: auto; }
 .top-center { grid-column: 2; display: flex; gap: 8px; align-items: center; }
 .top-center:empty { display: none; }
 
 /* Status card (tiles mirror the app's StatTile). */
 .card {
-  grid-column: 1; justify-self: start; width: var(--side-w);
   background: var(--background); border-radius: 16px; padding: 12px;
   box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px;
 }
@@ -142,20 +147,31 @@ body { background: var(--surface); }
 
 .message { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; }
 .message h1 { color: var(--primary); font-size: 22px; margin: 12px 0 4px; }
+.message { position: relative; }
+.message > .version-mark { position: absolute; left: 12px; right: 12px; bottom: 12px; }
+
+/* Running web and API version: a faint mark, legible over the map. */
+.version-mark {
+  color: var(--text); opacity: 0.65; font-size: 11px; line-height: 14px; text-align: center;
+  font-variant-numeric: tabular-nums; text-shadow: 0 0 2px #fff, 0 0 3px #fff, 0 0 5px #fff;
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+}
+.admin-list > .version-mark { flex: none; padding: 8px 12px; border-top: 1px solid var(--border); }
 
 /* Narrow screens: the card becomes a strip across the top, the controls go below it. */
 @container (max-width: 900px) {
   .hud { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-  .card { align-self: stretch; width: auto; max-width: 480px; margin: 0 auto; width: 100%; }
+  .hud > .hud-left { align-self: stretch; width: 100%; max-width: 480px; margin: 0 auto; }
 }
 @container (max-width: 640px) {
   .hud { top: 8px; left: 8px; right: 8px; }
-  .card { padding: 8px; gap: 6px; max-width: none; }
+  .hud > .hud-left { max-width: none; }
+  .card { padding: 8px; gap: 6px; }
   .tiles { grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .tile { padding: 6px 8px; }
   .tile-value { font-size: 15px; }
   .tile-label { font-size: 10px; }
-  .maplibregl-ctrl-top-right { top: 170px; }
+  .maplibregl-ctrl-top-right { top: 192px; }
   .timeline-dock { bottom: 8px; width: auto; left: 8px; right: 8px; transform: none; }
   .timeline { padding: 8px 12px; }
   .banner { bottom: 104px; }

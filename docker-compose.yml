@@ -1,6 +1,12 @@
 services:
   web:
-    build: .
+    # deploy.sh sets TAB_VERSION and GIT_SHA; without them this is a local "dev" build.
+    image: tab_web-web:${TAB_VERSION:-dev}
+    build:
+      context: .
+      args:
+        APP_VERSION: ${TAB_VERSION:-dev}
+        GIT_SHA: ${GIT_SHA:-unknown}
     restart: unless-stopped
     ports:
       # Only Nginx Proxy Manager should reach this port.

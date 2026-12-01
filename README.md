@@ -10,6 +10,7 @@ This is the browser page behind a TAB share link (`https://tab.aabder.xyz/view#<
 - **Timeline:** drag it to step back through the trip. The map moves the car to that moment and shows the analytics at that point in a popup. The car stays there when you let go, while the live data keeps coming in.
   - The **LIVE** badge at the top of the page becomes **Go live** while you're looking back.
   - Pressing **Go live** jumps to the current position and follows it again.
+- **Version mark:** the running website and API versions (`web … · api …`), shown faintly on every screen, including the admin dashboard.
 
 The backend (`tab_service`) only stores raw GPS samples. The viewer derives everything with `src/geo/track.ts`, `gaps.ts`, `spline.ts`, `playback.ts`, `stats.ts` and `speedColors.ts`. These are copies of the same files in `tab_mobile/src/geo/`. **Keep them in sync** so the route and numbers on the web match the app:
 - the filtered track, held still while standing still,
@@ -53,6 +54,12 @@ New-NetFirewallRule -DisplayName "TAB web 8082 (LAN)" -Direction Inbound -Protoc
 
 Check: `https://tab.aabder.xyz/view` should show "No trip selected". A link shared from the app should show the trip.
 
+### Version
+
+A version is the UTC date plus a 2-second tick of that day (0 to 43199), e.g. `2026.12.01-35122`. The deploy script sets `TAB_VERSION` and `GIT_SHA` before `docker compose build`; without them the build is called `dev`. The image is tagged `tab_web-web:<version>`, and both values are image labels.
+
+Check what is running: `https://tab.aabder.xyz/view/version.json` returns `{"version":"…"}`.
+
 ## Develop
 
 ```bash
@@ -60,7 +67,7 @@ npm install
 npm run dev                          # http://localhost:5173/view/#<token>
 ```
 
-Vite proxies `/api` and `/hubs` to the backend at `http://localhost:8080`. To use another backend, set `TAB_BACKEND=http://host:port`.
+Vite proxies `/api`, `/health` and `/hubs` to the backend at `http://localhost:8080`. To use another backend, set `TAB_BACKEND=http://host:port`.
 
 To get a token, start sharing from the app (or `POST /api/sessions`) and take the part of the link after `#`.
 

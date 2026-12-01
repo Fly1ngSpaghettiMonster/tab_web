@@ -275,6 +275,13 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 | ≤ 900 px | card centred as a strip at the top, pills below it |
 | ≤ 640 px (phones) | compact tiles, timeline across the full width, map controls and attribution moved clear of the overlays |
 
+**Version mark** (`src/components/VersionMark.tsx`): a faint line `web <version> · api <version>`, shown exactly once on every screen.
+
+- **Web** is `VITE_APP_VERSION`, set when the site is built (`dev` otherwise).
+- **API** is `version` from `GET /health` (same origin, `{"status":"ok","version":"2026.12.01-35122"}`), fetched on load and every 60 s. It shows `–` on any error, a status other than 200, or a missing version.
+- **Where:** below the status card in the viewer (`.hud-left` holds both; `cardRef` stays on the card, so the graph height is unaffected), at the bottom of the admin list while no journey is open, and at the bottom of `Message` screens and while the token is checked.
+- It ignores the pointer, so the map can be dragged through it.
+
 ## 11. Admin dashboard (`src/admin/`)
 
 - **`adminApi.ts`:** `GET /api/admin/sessions` with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
@@ -285,8 +292,9 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 
 ## 12. Build and serving
 
-- **Development:** `npm run dev` serves `http://localhost:5173/view/` and proxies `/api` and `/hubs` (WebSocket) to `TAB_BACKEND` (default `http://localhost:8080`). Open `/view/#…` with the slash; the dev server doesn't serve `/view`.
+- **Development:** `npm run dev` serves `http://localhost:5173/view/` and proxies `/api`, `/health` and `/hubs` (WebSocket) to `TAB_BACKEND` (default `http://localhost:8080`). Open `/view/#…` with the slash; the dev server doesn't serve `/view`.
 - **Production build:** `npm run build` type-checks, then bundles into `dist/` with base `/view/`. The output is one JS bundle (MapLibre is most of it), the CSS, and the MapLibre worker as its own asset.
+- **Version:** the build argument `APP_VERSION` (compose: `TAB_VERSION`, default `dev`) becomes `VITE_APP_VERSION`, `/view/version.json` (`{"version":"…"}`, served `no-store`) and the image label `org.opencontainers.image.version`. `GIT_SHA` (default `unknown`) becomes only the label `org.opencontainers.image.revision`; it isn't published on the site.
 - **Docker:** a Node 22 build stage, then `nginx-unprivileged` on port 8080 serving `dist` at `/usr/share/nginx/html/view`. `nginx.conf`:
   - `index.html` (`/view`, `/view/`, SPA fallback): `Cache-Control: no-store`, so a redeploy is picked up immediately;
   - `/view/assets/*` (hashed file names): cached for a year as immutable;
@@ -298,10 +306,10 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 ```
 main.tsx
 └─ App (useHash)
-   ├─ Message                       static screens
+   ├─ Message                       static screens (+ VersionMark)
    ├─ TokenGate                     admin key or viewer token?
    │   └─ Viewer
-   └─ AdminApp                      journey list, polling
+   └─ AdminApp                      journey list, polling (+ VersionMark while no journey is open)
        └─ Viewer (AdminJoin)
 
 Viewer
@@ -311,6 +319,7 @@ Viewer
 ├─ speedScale(computeStats)   → speed colour stops
 ├─ LiveMap        position, routes, coarse lines, following, popup
 ├─ StatusCard     samples, status                (whole trip, ticks every second)
+├─ VersionMark    web and API version            (below the card)
 ├─ top pills      LIVE/ENDED · Go live · Recenter · (admin) ← Journeys
 ├─ SpeedGraph     track, stops, cursor           (scrubs too)
 └─ Timeline       start, end, cursor             (scrubs)
