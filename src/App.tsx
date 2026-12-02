@@ -10,14 +10,13 @@ import { computeStats, formatDuration, km, kmh, type GpsSample } from './geo/sta
 import { buildTrack, indexAt, liveBearing, splitRoute } from './live/track';
 import { clock } from './time';
 import { useLiveSession, type JoinSpec, type LiveStatus } from './live/useLiveSession';
-import { AdminApp } from './admin/AdminApp';
-import { checkAdminKey, loadAdminKey, saveAdminKey } from './admin/adminApi';
+import { AdminRoot } from './admin/AdminRoot';
 
 /**
  * Everything after # in the address: a share link's viewer token (https://tab.aabder.xyz/view#<token>),
- * the admin key, or "admin" / "admin/<sessionId>" inside the dashboard.
+ * or, under /admin, the dashboard's sub-route ("" list, "<sessionId>" a journey, "analytics").
  */
-function useHash(): [string, (hash: string) => void] {
+export function useHash(): string {
   const read = () => {
     const raw = window.location.hash.replace(/^#/, '');
     try {
@@ -32,74 +31,22 @@ function useHash(): [string, (hash: string) => void] {
     window.addEventListener('hashchange', onChange);
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
-  /** Replaces the hash without a navigation or a history entry. */
-  const replace = (next: string) => {
-    window.history.replaceState(window.history.state, '', `#${next}`);
-    setHash(next);
-  };
-  return [hash, replace];
+  return hash;
 }
 
+/** /admin… is the admin area (with its own login), anything else the share-link viewer. */
 export default function App() {
-  const [hash, replaceHash] = useHash();
-  if (!hash) {
+  if (window.location.pathname.startsWith('/admin')) return <AdminRoot />;
+  return <ShareViewer />;
+}
+
+/** /view#<token>: share links only. A wrong or expired token (or anything else) shows "Link not available". */
+function ShareViewer() {
+  const token = useHash();
+  if (!token) {
     return <Message title="No trip selected">Open the link that was shared with you from the TAB app.</Message>;
   }
-  if (hash === 'admin' || hash.startsWith('admin/')) {
-    const key = loadAdminKey();
-    if (!key) return <Message title="Admin key needed">Open the dashboard with the admin key after the # in the address.</Message>;
-    return <AdminApp adminKey={key} selectedId={hash.slice('admin/'.length) || null} />;
-  }
-  return <TokenGate key={hash} token={hash} onAdmin={() => replaceHash('admin')} />;
-}
-
-/**
- * A share link and the admin dashboard both put a secret after the #. Ask the backend whether this
- * one is the admin key; if not, it is a viewer token.
- */
-function TokenGate({ token, onAdmin }: { token: string; onAdmin: () => void }) {
-  const [kind, setKind] = useState<'checking' | 'viewer' | 'error'>('checking');
-  const [attempt, setAttempt] = useState(0);
-  const onAdminRef = useRef(onAdmin);
-  onAdminRef.current = onAdmin;
-  useEffect(() => {
-    let cancelled = false;
-    setKind('checking');
-    checkAdminKey(token).then((result) => {
-      if (cancelled) return;
-      if (result === 'admin') {
-        // Keep the key in this tab only and take it out of the address bar and history.
-        saveAdminKey(token);
-        onAdminRef.current();
-      } else if (result === 'not-admin') {
-        setKind('viewer');
-      } else {
-        // Could not tell (offline, rate limited, server error): don't guess, let the user retry.
-        setKind('error');
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [token, attempt]);
-  if (kind === 'checking') {
-    return (
-      <div className="message">
-        <VersionMark />
-      </div>
-    );
-  }
-  if (kind === 'error') {
-    return (
-      <Message title="Could not open the link">
-        The server could not be reached or is busy.{' '}
-        <button className="pill pill-go" onClick={() => setAttempt((a) => a + 1)}>
-          Try again
-        </button>
-      </Message>
-    );
-  }
-  return <Viewer join={{ method: 'Join', args: [token] }} />;
+  return <Viewer key={token} join={{ method: 'Join', args: [token] }} />;
 }
 
 export function Viewer({ join, controls, notFound }: { join: JoinSpec; controls?: ReactNode; notFound?: string }) {
@@ -130,7 +77,7 @@ export function Viewer({ join, controls, notFound }: { join: JoinSpec; controls?
   const [following, setFollowing] = useState(true);
 
   if (status === 'not-found') {
-    return <Message title="Link not available">{notFound ?? 'This trip is no longer shared, or the link (or admin key) is wrong.'}</Message>;
+    return <Message title="Link not available">{notFound ?? 'This trip is no longer shared, or the link is wrong.'}</Message>;
   }
 
   const n = track.points.length;

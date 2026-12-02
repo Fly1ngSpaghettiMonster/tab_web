@@ -12,6 +12,17 @@ This is the browser page behind a TAB share link (`https://tab.aabder.xyz/view#<
   - Pressing **Go live** jumps to the current position and follows it again.
 - **Version mark:** the running website and API versions (`web … · api …`), shown faintly on every screen, including the admin dashboard.
 
+The same site also holds the **admin area** at `https://tab.aabder.xyz/admin`:
+
+| Address | Shows |
+| --- | --- |
+| `/view#<token>` | A share link (share links only) |
+| `/admin` | The admin login (first visit in a tab), then the list of every journey in the database |
+| `/admin#<sessionId>` | One journey in the same viewer |
+| `/admin#analytics` | **Analytics**: journey statistics over a date range (map layers for routes, time spent, speed, stops and GPS quality; speed bands; distance vs duration) and the IoT pipeline's health (end-to-end latency, ingest rate, how sessions end). It replaces the Grafana dashboard. |
+
+The admin key is typed into the login screen and kept in `sessionStorage`, so it survives reloads of the tab but not closing it. **Log out** forgets it. An admin key put after `/view#` no longer opens anything ("Link not available").
+
 The backend (`tab_service`) only stores raw GPS samples. The viewer derives everything with `src/geo/track.ts`, `gaps.ts`, `spline.ts`, `playback.ts`, `stats.ts` and `speedColors.ts`. These are copies of the same files in `tab_mobile/src/geo/`. **Keep them in sync** so the route and numbers on the web match the app:
 - the filtered track, held still while standing still,
 - the route drawn as a smooth curve,
@@ -28,6 +39,7 @@ The viewer is served on the same origin as the API, so it needs no CORS and no c
 
 ```
 https://tab.aabder.xyz/view...   -> NPM custom location -> tab_web container (nginx, this repo)
+https://tab.aabder.xyz/admin...  -> NPM custom location -> tab_web container (same page)
 https://tab.aabder.xyz/*         -> NPM proxy host      -> tab_service container (API + /hubs/trip)
 ```
 
@@ -44,7 +56,12 @@ In **Nginx Proxy Manager**, open the existing `tab.aabder.xyz` proxy host. Under
 - **Location:** `/view`
 - **Scheme / Forward host / port:** `http` / `192.168.1.67` (the machine running this container) / `8082`
 
-NPM passes the path through unchanged. nginx here serves `/view`, `/view/` and `/view/assets/*`. Everything else still goes to the API.
+Add a second Custom Location, set up exactly like `/view`, for the admin area:
+
+- **Location:** `/admin`
+- **Scheme / Forward host / port:** `http` / `192.168.1.67` / `8082`
+
+NPM passes the path through unchanged. nginx here serves `/view`, `/view/`, `/view/assets/*`, `/admin` and `/admin/` (the last two with the same `index.html`; the page's assets stay under `/view/assets/`). Everything else still goes to the API. Without the `/admin` location, `https://tab.aabder.xyz/admin` reaches the API and the admin area is unavailable.
 
 While the container runs on the Windows PC, also allow port 8082 through the firewall (Administrator PowerShell):
 
@@ -52,7 +69,7 @@ While the container runs on the Windows PC, also allow port 8082 through the fir
 New-NetFirewallRule -DisplayName "TAB web 8082 (LAN)" -Direction Inbound -Protocol TCP -LocalPort 8082 -Action Allow -Profile Private -RemoteAddress LocalSubnet
 ```
 
-Check: `https://tab.aabder.xyz/view` should show "No trip selected". A link shared from the app should show the trip.
+Check: `https://tab.aabder.xyz/view` should show "No trip selected". A link shared from the app should show the trip. `https://tab.aabder.xyz/admin` should show the admin login.
 
 ### Version
 
@@ -64,7 +81,7 @@ Check what is running: `https://tab.aabder.xyz/view/version.json` returns `{"ver
 
 ```bash
 npm install
-npm run dev                          # http://localhost:5173/view/#<token>
+npm run dev                          # http://localhost:5173/view/#<token>, http://localhost:5173/admin
 ```
 
 Vite proxies `/api`, `/health` and `/hubs` to the backend at `http://localhost:8080`. To use another backend, set `TAB_BACKEND=http://host:port`.

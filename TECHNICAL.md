@@ -8,7 +8,7 @@ A static single-page app (Vite + React 19 + TypeScript) served by nginx under `/
 
 ```
 Browser ──https──► Nginx Proxy Manager (tab.aabder.xyz)
-                     ├─ /view…   → tab_web container (nginx, static files of this repo)
+                     ├─ /view…, /admin…  → tab_web container (nginx, static files of this repo)
                      └─ /api, /hubs/trip, /  → tab_service container (ASP.NET Core + SignalR)
 ```
 
@@ -27,33 +27,38 @@ The backend stores and forwards **raw GPS samples only**. Everything the viewer 
 
 ## 2. Entry points and routing
 
-There is no router. Everything is decided by the URL fragment (the part after `#`), which browsers never send to a server, so secrets in it don't appear in proxy logs.
+There is no router. The **path** picks the area, the URL fragment (the part after `#`) the page inside it. Browsers never send the fragment to a server, so share tokens in it don't appear in proxy logs.
 
 | Address | What happens |
 | --- | --- |
 | `/view` or `/view/` (no fragment) | "No trip selected" |
-| `/view#<viewer token>` | Share link: the live trip viewer |
-| `/view#<admin key>` | Admin dashboard (the key is then hidden, see below) |
-| `/view#admin` | Admin journey list (key taken from this tab's storage) |
-| `/view#admin/<sessionId>` | Admin dashboard with that journey open |
+| `/view#<viewer token>` | Share link: the live trip viewer. Anything that isn't a valid token (including the admin key) shows "Link not available". |
+| `/admin` | Admin login if this tab has no key, otherwise the journey list |
+| `/admin#<sessionId>` | Admin dashboard with that journey open |
+| `/admin#analytics` | Analytics (§11.1) |
 | `/` | The backend redirects to `/view/`; the fragment is kept |
 
-`App.tsx` reads the fragment with `useHash()` and picks the screen:
+`App.tsx` picks the screen; `useHash()` reads the fragment and follows `hashchange`:
 
 ```
 App
- ├─ ""                    → Message "No trip selected"
- ├─ "admin" | "admin/<id>" → AdminApp (needs the key from sessionStorage)
- └─ anything else         → TokenGate
-                              ├─ admin key?  → store key, replace hash with #admin → AdminApp
-                              ├─ not admin   → Viewer (Join with the token)
-                              └─ check failed (offline, 429, 5xx) → "Could not open the link" + Try again
+ ├─ pathname starts with /admin → AdminRoot (src/admin/AdminRoot.tsx)
+ │    ├─ no key in sessionStorage → AdminLogin
+ │    ├─ "analytics"              → AnalyticsPage
+ │    └─ "" | "<sessionId>"       → AdminApp (list, journey open)
+ └─ anything else → ShareViewer
+      ├─ ""        → Message "No trip selected"
+      └─ "<token>" → Viewer (Join with the token)
 ```
 
-**TokenGate.** A share link and the admin link both carry a secret after `#`. `TokenGate` asks `GET /api/admin/sessions` with the value as `X-Admin-Key`:
-- `200`: it's the admin key. The key goes into `sessionStorage` (plus an in-memory copy for browsers that block storage), and the hash is replaced with `#admin` using `history.replaceState`. That removes the key from the address bar and history without reloading.
-- `401`: it's a viewer token. The `Viewer` opens with `Join(token)`.
-- Anything else: the gate shows an error with **Try again** instead of guessing.
+**AdminLogin.** A centred card with a password field. **Open dashboard** (or Enter) asks `GET /api/admin/sessions` with the value as `X-Admin-Key`:
+- `200`: it's the admin key. It goes into `sessionStorage` (plus an in-memory copy for browsers that block storage) and the dashboard opens.
+- `401`: "Wrong key".
+- Anything else (offline, 429, 5xx): "Server unreachable, try again".
+
+Whenever an admin request later answers `401` (the key was changed, or the dashboard turned off), `AdminRoot` clears the key and shows the login again. **Log out** in the list header does the same.
+
+Share links no longer ask the backend whether the token is the admin key: the token goes straight to `Join`.
 
 ## 3. Data model
 
@@ -289,20 +294,40 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 
 ## 11. Admin dashboard (`src/admin/`)
 
+- **Address:** `/admin`, served by the same `index.html` as `/view` (nginx `location = /admin` and `/admin/`; in development a small Vite plugin in `vite.config.ts` rewrites `/admin…` page requests to `/view/index.html`). Assets stay under `/view/assets/`.
 - **`adminApi.ts`:** `GET /api/admin/sessions` with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
-- **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#admin/<id>`, so Back returns to the list. On narrow screens only one side is shown, with a **← Journeys** pill to go back.
+- **`AdminLogin.tsx` / `AdminRoot.tsx`:** the login and the choice between login, list and analytics (§2).
+- **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#<sessionId>`, so Back returns to the list. On narrow screens only one side is shown, with a **← Journeys** pill to go back. The header has **Analytics** and **Log out** pills.
 - **Open journeys** update live. Admins aren't tracked as viewers, so closing a share doesn't disconnect them.
 - **Closed journeys** load once (`closedAt` set in the snapshot) and show as ended. When the list shows that the open one was resumed, or got more samples by a later upload, it is loaded again.
 - **Uploaded** journeys were never shared live: the phone sent them after the trip.
-- **Key rejected later** (e.g. after a change): the key is cleared from storage and a message is shown.
+- **Key rejected later** (e.g. after a change): the key is cleared and the login is shown again.
+
+### 11.1 Analytics (`src/admin/analytics/`, `/admin#analytics`)
+
+Journey analytics and IoT pipeline monitoring for a date range. It replaces the Grafana dashboard of the course spec.
+
+- **`analyticsApi.ts`:** `GET /api/admin/analytics/samples?from=&to=` returns every session in the range with its samples in columns (`seq`, `seg`, `t`, `rx`, `lat`, `lon`, `spd`, …). They are converted to `GpsSample[]` (ISO `timestampUtc`) so the shared geo code runs unchanged; `rx` (received at, unix ms) is kept alongside. `GET /api/admin/analytics/pipeline?from=&to=&bucketMinutes=` returns the ingest counts per bucket (empty buckets left out, filled with zeros on the client) and latency p50/p95/max overall, live and uploaded (null when `count` is 0, shown as "–"). Both send `X-Admin-Key`; a `401` sends the admin back to the login.
+- **`useAnalytics.ts`:** per journey, once (cached in a `WeakMap`): `buildTrack(samples, { smooth: true })`, `computeStats`, the time in each speed band, stops, GPS gaps, accuracy counts, the latency histogram and the bounding box. Toggling the selection only re-sums these (`summarize`).
+  - **Speed bands** (0 · 1–30 · 30–50 · 50–90 · 90–130 · 130+ km/h): the time between consecutive track points, assigned by the later point's filtered speed. Steps across a pause (new segment) or a GPS gap (`isGap`) don't count. "0" is standing still (the filter's stationary flag or < 0.3 m/s); it is also the "stopped" share in the KPIs.
+  - **Stops:** runs of standing-still track points (same rule) lasting at least 10 s, within one segment and without a gap.
+  - **Latency:** `rx − t` per sample in log-scale bins (< 0.5 s … > 1 h). Negative values (the phone's clock ahead) fall into the first bin.
+- **`AnalyticsPage.tsx`:** filters on the left (date presets 7 d / 30 d / 60 d / all or a custom from–to, live/uploaded, a checkbox per trip); a drawer on narrow screens. The main column has the KPI tiles, the map, and the **Journeys** and **Pipeline (IoT health)** tabs. Loading, error (with Try again) and empty states. The ingest bucket is 15 min up to 2 days, 1 h up to 14 days, otherwise 6 h.
+- **`AnalyticsMap.tsx`:** one MapLibre map (positron style, same worker setup as `LiveMap`), fitted to the selected trips. All layers are added once; the switcher toggles their visibility and only the active layer's GeoJSON is built (`useMemo`) and pushed with `setData`.
+  - *Routes:* each trip's smooth route parts, 2.5 px at 35 % opacity, so roads driven often look darker. A wide invisible line catches the hover (highlight + date, km, duration); a click opens `#<sessionId>`.
+  - *Heatmap:* track points pre-binned into 20 m cells (weight = points, about seconds spent), MapLibre `heatmap`.
+  - *Speed grid:* about 150 m square cells (degrees from metres with the cosine of the mean latitude), mean filtered speed, coloured with the app's `speedScale` anchored on the selection's moving average and top speed. Cells with fewer than 3 points are left out.
+  - *Stops:* stops of all trips merged greedily (longest first) within 30 m. Circle area grows with the total stop time (sqrt); colour by the number of distinct trips.
+  - *GPS quality:* the same grid over the raw samples (including coarse ones up to 100 m), median accuracy (green ≤ 5 m, red ≥ 25 m) or median satellites used. Red markers where a GPS gap starts, grey dots for coarse fixes (> 25 m, up to 500 m).
+- **`charts/`:** small inline-SVG charts (`BarChart`, `Histogram`, `Scatter`, `Donut`), sized with a `ResizeObserver` like `SpeedGraph`, with hover tooltips. Live and uploaded series and the close reasons use a fixed colour set checked for colour-blind separation (`charts/common.tsx`).
 
 ## 12. Build and serving
 
-- **Development:** `npm run dev` serves `http://localhost:5173/view/` and proxies `/api`, `/health` and `/hubs` (WebSocket) to `TAB_BACKEND` (default `http://localhost:8080`). Open `/view/#…` with the slash; the dev server doesn't serve `/view`.
+- **Development:** `npm run dev` serves `http://localhost:5173/view/` and `http://localhost:5173/admin`, and proxies `/api`, `/health` and `/hubs` (WebSocket) to `TAB_BACKEND` (default `http://localhost:8080`). Open `/view/#…` with the slash; the dev server doesn't serve `/view`.
 - **Production build:** `npm run build` type-checks, then bundles into `dist/` with base `/view/`. The output is one JS bundle (MapLibre is most of it), the CSS, and the MapLibre worker as its own asset.
 - **Version:** the build argument `APP_VERSION` (compose: `TAB_VERSION`, default `dev`) becomes `VITE_APP_VERSION`, `/view/version.json` (`{"version":"…"}`, served `no-store`) and the image label `org.opencontainers.image.version`. `GIT_SHA` (default `unknown`) becomes only the label `org.opencontainers.image.revision`; it isn't published on the site.
 - **Docker:** a Node 22 build stage, then `nginx-unprivileged` on port 8080 serving `dist` at `/usr/share/nginx/html/view`. `nginx.conf`:
-  - `index.html` (`/view`, `/view/`, SPA fallback): `Cache-Control: no-store`, so a redeploy is picked up immediately;
+  - `index.html` (`/view`, `/view/`, `/admin`, `/admin/`, SPA fallback): `Cache-Control: no-store`, so a redeploy is picked up immediately;
   - `/view/assets/*` (hashed file names): cached for a year as immutable;
   - `.mjs`: `application/javascript` (module worker);
   - every response: `Referrer-Policy: no-referrer`, so map tile servers don't learn the page URL, and `X-Content-Type-Options: nosniff`.
@@ -311,12 +336,16 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 
 ```
 main.tsx
-└─ App (useHash)
-   ├─ Message                       static screens (+ VersionMark)
-   ├─ TokenGate                     admin key or viewer token?
-   │   └─ Viewer
-   └─ AdminApp                      journey list, polling (+ VersionMark while no journey is open)
-       └─ Viewer (AdminJoin)
+└─ App (pathname)
+   ├─ ShareViewer (useHash)         /view#<token>
+   │   ├─ Message                   static screens (+ VersionMark)
+   │   └─ Viewer (Join)
+   └─ AdminRoot (useHash)           /admin…
+       ├─ AdminLogin                key input (+ VersionMark)
+       ├─ AdminApp                  journey list, polling (+ VersionMark while no journey is open)
+       │   └─ Viewer (AdminJoin)
+       └─ AnalyticsPage             filters, KPIs, charts (+ VersionMark)
+           └─ AnalyticsMap          routes · heatmap · speed grid · stops · GPS quality
 
 Viewer
 ├─ useLiveSession(join)       → status, session, samples       (SignalR)

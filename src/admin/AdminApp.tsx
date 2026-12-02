@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { Message, Viewer } from '../App';
+import { Viewer } from '../App';
 import { VersionMark } from '../components/VersionMark';
 import { formatDuration } from '../geo/stats';
 import { clockShort } from '../time';
-import { clearAdminKey, fetchAdminSessions, UnauthorizedError, type AdminSession } from './adminApi';
+import { fetchAdminSessions, UnauthorizedError, type AdminSession } from './adminApi';
 
 const REFRESH_MS = 30_000;
 
@@ -23,13 +23,13 @@ const statusOf = (s: AdminSession) => (s.closedAt == null ? (s.pausedAt ? STATUS
 
 /**
  * Admin dashboard: every journey in the database, shared right now or not, with the same live
- * viewer as a share link. Opened with the admin key after the # (see App), then lives at #admin and
- * #admin/<sessionId>, so the browser's back button returns to the list.
+ * viewer as a share link. Lives at /admin (after the login, see AdminRoot) and /admin#<sessionId>,
+ * so the browser's back button returns to the list. The Analytics pill opens /admin#analytics.
+ * `onLogout`: Log out pressed, or the backend rejected the key.
  */
-export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedId: string | null }) {
+export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string; selectedId: string | null; onLogout: () => void }) {
   const [sessions, setSessions] = useState<AdminSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [unauthorized, setUnauthorized] = useState(false);
   const [filter, setFilter] = useState('');
 
   // A closed journey is loaded once. When the phone resumes it or uploads missing samples later, the
@@ -38,6 +38,8 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   const knownRef = useRef(new Map<string, AdminSession>());
+  const onLogoutRef = useRef(onLogout);
+  onLogoutRef.current = onLogout;
 
   const load = useCallback(async () => {
     try {
@@ -50,8 +52,7 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
       setError(null);
     } catch (e) {
       if (e instanceof UnauthorizedError) {
-        clearAdminKey();
-        setUnauthorized(true);
+        onLogoutRef.current();
       } else {
         setError('Could not load the journeys. Retrying…');
       }
@@ -70,12 +71,8 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
     return sessions.filter((s) => s.sessionId.toLowerCase().includes(q) || (s.clientTripId ?? '').toLowerCase().includes(q));
   }, [sessions, filter]);
 
-  if (unauthorized) {
-    return <Message title="Admin key not accepted">The key was changed or the admin dashboard is turned off. Open the dashboard link again.</Message>;
-  }
-
   const open = (id: string | null) => {
-    window.location.hash = id ? `admin/${id}` : 'admin';
+    window.location.hash = id ?? '';
   };
 
   return (
@@ -85,6 +82,14 @@ export function AdminApp({ adminKey, selectedId }: { adminKey: string; selectedI
           <div className="brand">TAB</div>
           <span className="muted small">Admin · {sessions ? `${sessions.length} journeys` : 'loading…'}</span>
         </header>
+        <div className="admin-actions">
+          <button className="pill pill-small pill-accent" onClick={() => (window.location.hash = 'analytics')}>
+            Analytics
+          </button>
+          <button className="pill pill-small" onClick={onLogout}>
+            Log out
+          </button>
+        </div>
         <input
           className="admin-search"
           type="search"
