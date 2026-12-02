@@ -24,16 +24,18 @@ export const MAP_LAYERS: { id: MapLayer; label: string }[] = [
   { id: 'quality', label: 'GPS quality' },
 ];
 
-// The speed and GPS-quality grids come in four resolutions, each shown in its own zoom band, so
+// The speed and GPS-quality grids come in five resolutions, each shown in its own zoom band, so
 // something is visible at every zoom: zoomed out, coarse cells show where to zoom in. Each level's
-// cell is 4x4 cells of the level before (150 m, 600 m, 2.4 km, 9.6 km). Coarser cells are a little
+// cell is 4x4 cells of the level before (150 m, 600 m, 2.4 km, 9.6 km, 38.4 km). Coarser cells are a little
 // more transparent, so the routes underneath stay readable.
 const GRID_METERS = 150;
 const GRID_LEVELS = [
   { factor: 1, minzoom: 14, maxzoom: 24, opacity: 0.7 },
   { factor: 4, minzoom: 12, maxzoom: 14, opacity: 0.62 },
   { factor: 16, minzoom: 9.5, maxzoom: 12, opacity: 0.55 },
-  { factor: 64, minzoom: 0, maxzoom: 9.5, opacity: 0.5 },
+  { factor: 64, minzoom: 7, maxzoom: 9.5, opacity: 0.5 },
+  // Down to zoom 0 (the map's default minZoom), so there is no gap when fully zoomed out.
+  { factor: 256, minzoom: 0, maxzoom: 7, opacity: 0.45 },
 ];
 const LEVELS = GRID_LEVELS.map((_, i) => i);
 const levelIds = (base: string) => LEVELS.map((i) => `${base}-${i}`);
