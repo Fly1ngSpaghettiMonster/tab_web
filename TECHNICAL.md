@@ -4,7 +4,7 @@ This document explains how the viewer works inside: where the data comes from, h
 
 ## 1. What the viewer is
 
-A static single-page app (Vite + React 19 + TypeScript) served by nginx under `/view`, on the same origin as the backend (`tab_service`):
+A static single-page app (Vite + React 19 + TypeScript) served by nginx under `/view` and `/admin`, on the same origin as the backend (`tab_service`):
 
 ```
 Browser ──https──► Nginx Proxy Manager (tab.aabder.xyz)
@@ -122,7 +122,7 @@ On the phone side, samples recorded while the phone is offline are queued and up
 
 ## 5. From samples to a track (`src/live/track.ts`)
 
-Each time `samples` changes, `Viewer` rebuilds a `Track` with `buildTrack(samples)` (memoised):
+Each time `samples` changes, `Viewer` rebuilds a `Track` with `buildTrack(samples, { smooth })` (memoised; `smooth` is on once the trip has ended or while scrubbing, see 6.3):
 
 ```
 raw samples ──processTrack──► TrackPoint[] (filtered, smoothed)
@@ -225,7 +225,7 @@ New fixes arrive about once a second. Gliding the car to each new fix makes it s
 
 ## 7. Statistics (`src/components/StatusCard.tsx`, `src/geo/stats.ts`)
 
-The status card always shows the **whole trip up to now** and is never affected by the timeline. It re-renders every second while the trip is live, but not while it is paused.
+The status card always shows the **whole trip up to now** and is never affected by the timeline. It re-renders every second while the trip is live, but not while it is paused or has ended.
 
 | Tile | Calculation |
 | --- | --- |
@@ -289,7 +289,8 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 
 - **Web** is `VITE_APP_VERSION`, set when the site is built (`dev` otherwise).
 - **API** is `version` from `GET /health` (same origin, `{"status":"ok","version":"2026.12.01-35122"}`), fetched on load and every 60 s. It shows `–` on any error, a status other than 200, or a missing version.
-- **Where:** below the status card in the viewer (`.hud-left` holds both; `cardRef` stays on the card, so the graph height is unaffected), at the bottom of the admin list while no journey is open, and at the bottom of `Message` screens and while the token is checked.
+- **Where:** below the status card in the viewer (`.hud-left` holds both; `cardRef` stays on the card, so the graph height is unaffected), at the bottom of the admin list while no journey is open, on the admin login and the Analytics page, and at the bottom of `Message` screens ("No trip selected", "Link not available").
+- The last API answer is kept in memory, so switching screens doesn't flash `–`; a request is aborted after 10 s.
 - It ignores the pointer, so the map can be dragged through it.
 
 ## 11. Admin dashboard (`src/admin/`)
@@ -297,13 +298,13 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 - **Address:** `/admin`, served by the same `index.html` as `/view` (nginx `location = /admin` and `/admin/`; in development a small Vite plugin in `vite.config.ts` rewrites `/admin…` page requests to `/view/index.html`). Assets stay under `/view/assets/`.
 - **`adminApi.ts`:** `GET /api/admin/sessions` and `DELETE /api/admin/sessions/{id}` (`deleteAdminSession`: 204 deleted, 404 already gone, both success; 401 → `UnauthorizedError`; anything else throws) with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
 - **`AdminLogin.tsx` / `AdminRoot.tsx`:** the login and the choice between login, list and analytics (§2).
-- **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#<sessionId>`, so Back returns to the list. On narrow screens only one side is shown; while a journey is open, the page switcher sits over the viewer (the `Viewer`'s `controls`), and its **Journeys** button goes back to the list.
+- **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID; each row shows the day, first–last sample time, duration, sample count, the session ID and a status chip: Live, Paused, Ended, Stopped (`revoked`), Expired or Uploaded) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#<sessionId>`, so Back returns to the list. On narrow screens only one side is shown; while a journey is open, the page switcher sits over the viewer (the `Viewer`'s `controls`), and its **Journeys** button goes back to the list.
 - **Header and page switcher (`AdminNav.tsx`):** both admin pages start their left column with the same `AdminHeader`: the `TAB` brand followed by a segmented **Journeys | Analytics** pair (`.admin-nav`). The current page is filled blue (primary), the other white; a click sets the hash to `""` or `analytics` (so Journeys also closes an open journey). Same size, padding and column width (300 px) on both pages, so nothing moves when switching. There is no Log out button and no title or count line.
 - **Dates:** `formatDay` in `src/time.ts` gives `Wed 2026 Dec 02` (fixed English day and month names, zero-padded day, local time; the app's `formatDate` with the day name in front), so it doesn't depend on the browser's locale. Used in the journey list, the Analytics trip list, map tooltips (with `clockShort`) and the delete dialog. Only the chart axis and bucket labels keep short `Intl` formats.
 - **Open journeys** update live. Admins aren't tracked as viewers, so closing a share doesn't disconnect them.
 - **Closed journeys** load once (`closedAt` set in the snapshot) and show as ended. When the list shows that the open one was resumed, or got more samples by a later upload, it is loaded again.
 - **Uploaded** journeys were never shared live: the phone sent them after the trip.
-- **Deleting a journey** (`useDeleteJourney.tsx`, `JourneyContextMenu.tsx`, `ConfirmDeleteDialog.tsx`; admin only, never under `/view`): right-click (long-press on Android Chrome) a row in the journey list, a trip row in the Analytics list or a route on the Analytics map's Routes layer. A small `role="menu"` at the cursor (kept inside the viewport; closed on outside press, Esc, scroll, wheel, resize) offers **Delete journey permanently…**. It opens a modal `role="dialog"` (`aria-modal`, Cancel focused, Tab cycles between the two buttons, Esc / backdrop cancels) with the start, duration, km (Analytics only), sample count and a short session id. While the request runs both buttons are disabled and Delete reads "Deleting…"; an error is shown in the dialog. After success: a "Journey deleted" toast, the list is reloaded at once (Analytics drops the trip from its loaded data and refetches the pipeline aggregates), and if it was the open journey, `/admin` is opened. Deleting an open (live) journey makes the server close it as `revoked` first; the admin viewer of that journey is hidden ("Deleting this journey…") while the request runs, so no "stopped sharing" banner flashes.
+- **Deleting a journey** (`useDeleteJourney.tsx`, `JourneyContextMenu.tsx`, `ConfirmDeleteDialog.tsx`; admin only, never under `/view`): right-click (long-press on Android Chrome) a row in the journey list, a trip row in the Analytics list or a route on the Analytics map's Routes layer. A small `role="menu"` at the cursor (kept inside the viewport; closed on outside press, Esc, Tab, scroll, wheel, resize or when the window loses focus) offers **Delete journey permanently…**. It opens a modal `role="dialog"` (`aria-modal`, Cancel focused, Tab cycles between the two buttons, Esc / backdrop cancels) with the start, duration, km (Analytics only), sample count and a short session id. While the request runs both buttons are disabled and Delete reads "Deleting…"; an error is shown in the dialog. After success: a "Journey deleted" toast, the list is reloaded at once (Analytics drops the trip from its loaded data and refetches the pipeline aggregates), and if it was the open journey, `/admin` is opened. Deleting an open (live) journey makes the server close it as `revoked` first; the admin viewer of that journey is hidden ("Deleting this journey…") while the request runs, so no "stopped sharing" banner flashes.
 - **Key rejected later** (e.g. after a change): the key is cleared and the login is shown again.
 
 ### 11.1 Analytics (`src/admin/analytics/`, `/admin#analytics`)
@@ -329,7 +330,8 @@ Journey analytics and IoT pipeline monitoring for a date range. It replaces the 
 - **Development:** `npm run dev` serves `http://localhost:5173/view/` and `http://localhost:5173/admin`, and proxies `/api`, `/health` and `/hubs` (WebSocket) to `TAB_BACKEND` (default `http://localhost:8080`). Open `/view/#…` with the slash; the dev server doesn't serve `/view`.
 - **Production build:** `npm run build` type-checks, then bundles into `dist/` with base `/view/`. The output is one JS bundle (MapLibre is most of it), the CSS, and the MapLibre worker as its own asset.
 - **Version:** the build argument `APP_VERSION` (compose: `TAB_VERSION`, default `dev`) becomes `VITE_APP_VERSION`, `/view/version.json` (`{"version":"…"}`, served `no-store`) and the image label `org.opencontainers.image.version`. `GIT_SHA` (default `unknown`) becomes only the label `org.opencontainers.image.revision`; it isn't published on the site.
-- **Docker:** a Node 22 build stage, then `nginx-unprivileged` on port 8080 serving `dist` at `/usr/share/nginx/html/view`. `nginx.conf`:
+- **Deploy:** `deploy.sh web` in the parent folder builds the image locally, tags and pushes the version, ships the image to the home server over SSH and starts it with `docker compose` (see README).
+- **Docker:** a Node 22 build stage, then `nginx-unprivileged` on port 8080 serving `dist` at `/usr/share/nginx/html/view`. Compose publishes it on `TAB_WEB_PORT` (default 8082). `nginx.conf`:
   - `index.html` (`/view`, `/view/`, `/admin`, `/admin/`, SPA fallback): `Cache-Control: no-store`, so a redeploy is picked up immediately;
   - `/view/assets/*` (hashed file names): cached for a year as immutable;
   - `.mjs`: `application/javascript` (module worker);

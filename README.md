@@ -49,23 +49,27 @@ The page reads the token from the URL fragment. Browsers never send the fragment
 
 ## Deploy
 
+The live site is deployed with `deploy.sh` in the folder above this repository (`./deploy.sh web`, from Git Bash). It builds a versioned image locally, tags the commit with the version and pushes the tag, sends the image to the home server over SSH and starts it there with `docker compose`. Uncommitted changes stop it.
+
+To run the container by hand:
+
 ```bash
-docker compose up -d --build        # serves http://<host>:8082/view
+docker compose up -d --build        # serves http://<host>:8082/view (port: TAB_WEB_PORT, default 8082)
 ```
 
 In **Nginx Proxy Manager**, open the existing `tab.aabder.xyz` proxy host. Under **Custom Locations**, add:
 
 - **Location:** `/view`
-- **Scheme / Forward host / port:** `http` / `192.168.1.67` (the machine running this container) / `8082`
+- **Scheme / Forward host / port:** `http` / the LAN IP of the machine running this container / `8082`
 
 Add a second Custom Location, set up exactly like `/view`, for the admin area:
 
 - **Location:** `/admin`
-- **Scheme / Forward host / port:** `http` / `192.168.1.67` / `8082`
+- **Scheme / Forward host / port:** `http` / the same host / `8082`
 
-NPM passes the path through unchanged. nginx here serves `/view`, `/view/`, `/view/assets/*`, `/admin` and `/admin/` (the last two with the same `index.html`; the page's assets stay under `/view/assets/`). Everything else still goes to the API. Without the `/admin` location, `https://tab.aabder.xyz/admin` reaches the API and the admin area is unavailable.
+NPM passes the path through unchanged. nginx here serves `/view`, `/view/…` (with `index.html` as fallback), `/admin` and `/admin/…` (the same `index.html`; the page's assets stay under `/view/assets/`). Everything else still goes to the API. Without the `/admin` location, `https://tab.aabder.xyz/admin` reaches the API and the admin area is unavailable.
 
-While the container runs on the Windows PC, also allow port 8082 through the firewall (Administrator PowerShell):
+If the container runs on a Windows PC instead, also allow port 8082 through the firewall (Administrator PowerShell):
 
 ```powershell
 New-NetFirewallRule -DisplayName "TAB web 8082 (LAN)" -Direction Inbound -Protocol TCP -LocalPort 8082 -Action Allow -Profile Private -RemoteAddress LocalSubnet
@@ -75,7 +79,7 @@ Check: `https://tab.aabder.xyz/view` should show "No trip selected". A link shar
 
 ### Version
 
-A version is the UTC date plus a 2-second tick of that day (0 to 43199), e.g. `2026.12.01-35122`. The deploy script sets `TAB_VERSION` and `GIT_SHA` before `docker compose build`; without them the build is called `dev`. The image is tagged `tab_web-web:<version>`, and both values are image labels.
+A version is the UTC date plus a 2-second tick of that day (0 to 43199), e.g. `2026.12.01-35122`. The deploy script (via `version.sh`) sets `TAB_VERSION` and `GIT_SHA` (short commit hash) before `docker compose build`; without them the build is called `dev`. The image is tagged `tab_web-web:<version>`, both values are image labels, and the version is pushed as a git tag. The server keeps the newest 5 images, so `deploy.sh --rollback web <version>` can start an older one.
 
 Check what is running: `https://tab.aabder.xyz/view/version.json` returns `{"version":"…"}`.
 
@@ -88,7 +92,7 @@ npm run dev                          # http://localhost:5173/view/#<token>, http
 
 Vite proxies `/api`, `/health` and `/hubs` to the backend at `http://localhost:8080`. To use another backend, set `TAB_BACKEND=http://host:port`.
 
-To get a token, start sharing from the app (or `POST /api/sessions`) and take the part of the link after `#`.
+To get a token, start sharing from the app (or `POST /api/sessions` with the API key in `X-Api-Key`) and take the part of the link after `#`.
 
 `npm run build` type-checks the code and writes the static site to `dist/`.
 
