@@ -23,7 +23,7 @@ The same site also holds the **admin area** at `https://tab.aabder.xyz/admin`:
 
 **Deleting a journey** (e.g. a duplicate): right-click it (long-press on a phone) in the journey list, the Analytics trip list or on its route on the Analytics map, choose **Delete journey permanently…** and confirm. It removes the journey and all its GPS samples from the server for good; the copy on the phone stays. The share viewer under `/view` has no delete.
 
-The admin key is typed into the login screen and kept in `sessionStorage`, so it survives reloads of the tab but not closing it. **Log out** forgets it. An admin key put after `/view#` no longer opens anything ("Link not available").
+The admin key is typed into the login screen and kept in `sessionStorage`, so it survives reloads of the tab but not closing it; closing the tab is the log out (there is no Log out button). The **Journeys | Analytics** switcher at the top left moves between the two admin pages. An admin key put after `/view#` no longer opens anything ("Link not available").
 
 The backend (`tab_service`) only stores raw GPS samples. The viewer derives everything with `src/geo/track.ts`, `gaps.ts`, `spline.ts`, `playback.ts`, `stats.ts` and `speedColors.ts`. These are copies of the same files in `tab_mobile/src/geo/`. **Keep them in sync** so the route and numbers on the web match the app:
 - the filtered track, held still while standing still,

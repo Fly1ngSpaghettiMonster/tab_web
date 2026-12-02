@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { formatDuration } from '../geo/stats';
+import { clockShort, formatDay } from '../time';
 
 /** What the confirmation shows to identify a journey. */
 export type JourneyInfo = {
@@ -13,8 +14,6 @@ export type JourneyInfo = {
   km: string | null;
   samples: number;
 };
-
-const whenFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /**
  * Modal "Delete journey?" confirmation. Cancel has the initial focus; Tab cycles between the two
@@ -83,7 +82,7 @@ export function ConfirmDeleteDialog({ journey, onConfirm, onCancel }: { journey:
         <h2 id={titleId}>Delete journey?</h2>
         <dl className="modal-details">
           <dt>Started</dt>
-          <dd>{Number.isFinite(j.startMs) ? whenFormat.format(j.startMs) : '–'}</dd>
+          <dd>{Number.isFinite(j.startMs) ? `${formatDay(j.startMs)} ${clockShort(j.startMs)}` : '–'}</dd>
           <dt>Duration</dt>
           <dd>{j.durationSeconds != null ? formatDuration(j.durationSeconds) : '–'}</dd>
           {j.km != null && (

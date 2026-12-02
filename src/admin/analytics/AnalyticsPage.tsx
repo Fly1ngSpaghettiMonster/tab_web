@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { VersionMark } from '../../components/VersionMark';
 import { formatDuration, km, kmh } from '../../geo/stats';
 import { colors } from '../../theme';
+import { clockShort, formatDay } from '../../time';
 import { UnauthorizedError } from '../adminApi';
+import { AdminHeader, AdminNav } from '../AdminNav';
 import type { JourneyInfo } from '../ConfirmDeleteDialog';
 import { useDeleteJourney } from '../useDeleteJourney';
 import { AnalyticsMap, tripLabel } from './AnalyticsMap';
@@ -28,7 +30,6 @@ const PRESETS: { id: Preset; label: string }[] = [
   { id: 'custom', label: 'Custom' },
 ];
 
-const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const bucketFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const bucketDayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
@@ -186,13 +187,11 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
 
   const filters = (
     <aside className={`analytics-filters ${drawer ? 'open' : ''}`}>
-      <div className="analytics-filters-head">
-        <div className="brand">TAB</div>
-        <span className="muted small">Analytics</span>
+      <AdminHeader current="analytics">
         <button className="analytics-drawer-close" onClick={() => setDrawer(false)} aria-label="Close filters">
           ×
         </button>
-      </div>
+      </AdminHeader>
       <section>
         <h3>Date range</h3>
         <div className="segmented wide">
@@ -249,9 +248,9 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
                 >
                   <input type="checkbox" checked={selected.has(id)} onChange={() => toggle(id)} />
                   <span className="trip-main">
-                    <span className="trip-date">{c ? dayFormat.format(c.startMs) : '…'}</span>
+                    <span className="trip-date">{c ? formatDay(c.startMs) : '…'}</span>
                     <span className="muted small">
-                      {c ? `${km(c.stats.distanceMeters)} km · ${formatDuration(c.stats.durationSeconds)}` : ''}
+                      {c ? `${clockShort(c.startMs)} – ${clockShort(c.endMs)} · ${formatDuration(c.stats.durationSeconds)} · ${km(c.stats.distanceMeters)} km` : ''}
                       {t.uploaded ? ' · uploaded' : ''}
                     </span>
                   </span>
@@ -298,17 +297,13 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
       {filters}
       {drawer && <div className="analytics-scrim" onClick={() => setDrawer(false)} />}
       <main className="analytics-main">
+        {/* Narrow screens: the filter column is a drawer, so the switcher and the drawer button sit here. */}
         <header className="analytics-top">
-          <button className="pill pill-nav" onClick={() => (window.location.hash = '')}>
-            ← Journeys
-          </button>
-          <button className="pill pill-nav analytics-drawer-open" onClick={() => setDrawer(true)}>
+          <div className="brand">TAB</div>
+          <AdminNav current="analytics" />
+          <button className="pill pill-nav" onClick={() => setDrawer(true)}>
             Filters
           </button>
-          <h1>Analytics</h1>
-          <span className="muted small">
-            {tripData ? `${chosen.length} of ${tripData.length} journeys · ${rangeText(preset, stableRange)}` : rangeText(preset, stableRange)}
-          </span>
         </header>
         {body}
         <div className="analytics-tabs segmented" role="tablist">
@@ -335,14 +330,6 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
 }
 
 const sortKey = (t: Trip) => Date.parse(t.samples[0]?.timestampUtc ?? t.session.firstSampleUtc ?? t.session.startedAtUtc) || 0;
-
-function rangeText(preset: Preset, range: Range): string {
-  if (preset === 'all') return 'all time';
-  if (preset !== 'custom') return `last ${preset} days`;
-  const f = range.from ? bucketDayFormat.format(range.from) : '…';
-  const t = range.to ? bucketDayFormat.format(range.to.getTime() - 1) : 'now';
-  return `${f} – ${t}`;
-}
 
 function StateCard({ title, children, spinner }: { title: string; children?: ReactNode; spinner?: boolean }) {
   return (

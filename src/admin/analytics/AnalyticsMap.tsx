@@ -5,9 +5,11 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { isGap } from '../../geo/gaps';
 import { speedColorExpression, speedScale, type SpeedStop } from '../../geo/speedColors';
 import { formatDuration, km } from '../../geo/stats';
 import { colors, MAP_STYLE_URL } from '../../theme';
+import { clockShort, formatDay } from '../../time';
 import { COARSE_ACCURACY_M, type Summary, type TripCalc } from './useAnalytics';
 
 maplibregl.setWorkerUrl(workerUrl);
@@ -22,11 +24,25 @@ export const MAP_LAYERS: { id: MapLayer; label: string }[] = [
   { id: 'quality', label: 'GPS quality' },
 ];
 
-// Grid cell edge for the speed and GPS-quality grids, and the heatmap's pre-binning.
+// The speed and GPS-quality grids come in four resolutions, each shown in its own zoom band, so
+// something is visible at every zoom: zoomed out, coarse cells show where to zoom in. Each level's
+// cell is 4x4 cells of the level before (150 m, 600 m, 2.4 km, 9.6 km). Coarser cells are a little
+// more transparent, so the routes underneath stay readable.
 const GRID_METERS = 150;
+const GRID_LEVELS = [
+  { factor: 1, minzoom: 14, maxzoom: 24, opacity: 0.7 },
+  { factor: 4, minzoom: 12, maxzoom: 14, opacity: 0.62 },
+  { factor: 16, minzoom: 9.5, maxzoom: 12, opacity: 0.55 },
+  { factor: 64, minzoom: 0, maxzoom: 9.5, opacity: 0.5 },
+];
+const LEVELS = GRID_LEVELS.map((_, i) => i);
+const levelIds = (base: string) => LEVELS.map((i) => `${base}-${i}`);
 const HEAT_METERS = 20;
-// Cells with fewer track points (or samples) than this are left out.
+// Finest cells with fewer track points (or samples) than this are left out; a coarser cell needs at
+// least one shown cell of the level below.
 const MIN_CELL_POINTS = 3;
+// A track point stands for the time since the previous one (at most this, and 1 s after a gap or pause).
+const MAX_POINT_SECONDS = 10;
 // Stops of different trips closer than this are one place.
 const STOP_MERGE_METERS = 30;
 const M_PER_DEG_LAT = 111_320;
@@ -51,8 +67,7 @@ const STOP_TRIP_STOPS: [number, string][] = [
 type FC = GeoJSON.FeatureCollection;
 const EMPTY: FC = { type: 'FeatureCollection', features: [] };
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-export const tripLabel = (c: TripCalc) => dateFormat.format(c.startMs);
+export const tripLabel = (c: TripCalc) => `${formatDay(c.startMs)} ${clockShort(c.startMs)}`;
 
 function meanLatitude(calcs: TripCalc[]): number {
   let sum = 0;
@@ -122,22 +137,90 @@ function heatData(calcs: TripCalc[]): FC {
   };
 }
 
-function speedData(calcs: TripCalc[]): FC {
-  const g = grid(GRID_METERS, meanLatitude(calcs));
-  const cells = new Map<string, { sum: number; n: number }>();
-  for (const c of calcs) for (const p of c.track.points) {
-    const k = g.key(p.latitude, p.longitude);
-    const cell = cells.get(k) ?? { sum: 0, n: 0 };
-    cell.sum += p.speedMps;
-    cell.n++;
-    cells.set(k, cell);
-  }
-  const features: GeoJSON.Feature[] = [];
-  for (const [k, { sum, n }] of cells) {
-    if (n < MIN_CELL_POINTS) continue;
-    features.push({ type: 'Feature', properties: { kmh: (sum / n) * 3.6, n }, geometry: g.polygon(k) });
-  }
-  return { type: 'FeatureCollection', features };
+/** Integer cell indices of the finest grid; coarser levels divide them by the level's factor. */
+function fineGrid(latitude: number) {
+  const dLat = GRID_METERS / M_PER_DEG_LAT;
+  const dLon = GRID_METERS / (M_PER_DEG_LAT * Math.max(0.1, Math.cos((latitude * Math.PI) / 180)));
+  return {
+    index: (lat: number, lon: number): [number, number] => [Math.floor(lat / dLat), Math.floor(lon / dLon)],
+    polygon: (i: number, j: number, factor: number): GeoJSON.Polygon => {
+      const s = i * factor * dLat;
+      const w = j * factor * dLon;
+      const n = s + factor * dLat;
+      const e = w + factor * dLon;
+      return { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] };
+    },
+  };
+}
+
+/**
+ * Bins values into every grid level at once and builds one FeatureCollection per level (finest
+ * first). `shownFinest` decides whether a finest-level cell is drawn; a coarser cell is drawn when at
+ * least one of its cells one level finer is.
+ */
+function multiGrid<C>(
+  latitude: number,
+  add: (put: (lat: number, lon: number, apply: (cell: C) => void) => void) => void,
+  create: () => C,
+  shownFinest: (cell: C) => boolean,
+  properties: (cell: C) => Record<string, number>,
+): FC[] {
+  const g = fineGrid(latitude);
+  const levels = GRID_LEVELS.map(() => new Map<string, { i: number; j: number; cell: C }>());
+  add((lat, lon, apply) => {
+    const [fi, fj] = g.index(lat, lon);
+    GRID_LEVELS.forEach((lv, l) => {
+      const i = Math.floor(fi / lv.factor);
+      const j = Math.floor(fj / lv.factor);
+      const k = `${i}:${j}`;
+      let e = levels[l].get(k);
+      if (!e) levels[l].set(k, (e = { i, j, cell: create() }));
+      apply(e.cell);
+    });
+  });
+  const out: FC[] = [];
+  let shownBelow: { i: number; j: number }[] = [];
+  GRID_LEVELS.forEach((lv, l) => {
+    const step = l > 0 ? lv.factor / GRID_LEVELS[l - 1].factor : 1;
+    const parents = new Set(shownBelow.map((c) => `${Math.floor(c.i / step)}:${Math.floor(c.j / step)}`));
+    const features: GeoJSON.Feature[] = [];
+    const shown: { i: number; j: number }[] = [];
+    for (const [k, e] of levels[l]) {
+      if (l === 0 ? !shownFinest(e.cell) : !parents.has(k)) continue;
+      shown.push(e);
+      features.push({ type: 'Feature', properties: properties(e.cell), geometry: g.polygon(e.i, e.j, lv.factor) });
+    }
+    shownBelow = shown;
+    out.push({ type: 'FeatureCollection', features });
+  });
+  return out;
+}
+
+/** Time-weighted mean speed per cell, one FeatureCollection per grid level. */
+function speedData(calcs: TripCalc[]): FC[] {
+  type Cell = { sum: number; w: number; n: number };
+  return multiGrid<Cell>(
+    meanLatitude(calcs),
+    (put) => {
+      for (const c of calcs) {
+        const pts = c.track.points;
+        const times = c.track.times;
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          const continuous = i > 0 && pts[i - 1].sample.segment === p.sample.segment && !isGap(pts[i - 1], p);
+          const w = continuous ? Math.min(MAX_POINT_SECONDS, Math.max(0, (times[i] - times[i - 1]) / 1000)) : 1;
+          put(p.latitude, p.longitude, (cell) => {
+            cell.sum += p.speedMps * w;
+            cell.w += w;
+            cell.n++;
+          });
+        }
+      }
+    },
+    () => ({ sum: 0, w: 0, n: 0 }),
+    (cell) => cell.n >= MIN_CELL_POINTS,
+    (cell) => ({ kmh: cell.w > 0 ? (cell.sum / cell.w) * 3.6 : 0, n: cell.n }),
+  );
 }
 
 function stopsData(calcs: TripCalc[]): { data: FC; maxTotal: number } {
@@ -190,35 +273,35 @@ function stopsData(calcs: TripCalc[]): { data: FC; maxTotal: number } {
   };
 }
 
-function qualityData(calcs: TripCalc[]): { cells: FC; gaps: FC; coarse: FC } {
-  const g = grid(GRID_METERS, meanLatitude(calcs));
-  const cells = new Map<string, { acc: number[]; sat: number[]; n: number }>();
+/** Median accuracy and satellites per cell, one FeatureCollection per grid level; plus gaps and coarse fixes. */
+function qualityData(calcs: TripCalc[]): { cells: FC[]; gaps: FC; coarse: FC } {
+  type Cell = { acc: number[]; sat: number[]; n: number };
   const coarse: GeoJSON.Feature[] = [];
-  for (const c of calcs) for (const s of c.trip.samples) {
-    if (s.accuracyMeters != null && s.accuracyMeters > COARSE_ACCURACY_M) {
-      // Very coarse cell fixes land kilometres away; only draw the ones a grid cell can mean something for.
-      if (s.accuracyMeters <= 500) coarse.push({ type: 'Feature', properties: { acc: s.accuracyMeters }, geometry: { type: 'Point', coordinates: [s.longitude, s.latitude] } });
-      if (s.accuracyMeters > 100) continue;
-    }
-    const k = g.key(s.latitude, s.longitude);
-    const cell = cells.get(k) ?? { acc: [], sat: [], n: 0 };
-    if (s.accuracyMeters != null) cell.acc.push(s.accuracyMeters);
-    if (s.satellitesUsed != null) cell.sat.push(s.satellitesUsed);
-    cell.n++;
-    cells.set(k, cell);
-  }
-  const features: GeoJSON.Feature[] = [];
-  for (const [k, cell] of cells) {
-    if (cell.n < MIN_CELL_POINTS) continue;
-    const acc = median(cell.acc);
-    const sat = median(cell.sat);
-    features.push({ type: 'Feature', properties: { acc: acc ?? -1, sat: sat ?? -1, n: cell.n }, geometry: g.polygon(k) });
-  }
+  const cells = multiGrid<Cell>(
+    meanLatitude(calcs),
+    (put) => {
+      for (const c of calcs) for (const s of c.trip.samples) {
+        if (s.accuracyMeters != null && s.accuracyMeters > COARSE_ACCURACY_M) {
+          // Very coarse cell fixes land kilometres away; only draw the ones a grid cell can mean something for.
+          if (s.accuracyMeters <= 500) coarse.push({ type: 'Feature', properties: { acc: s.accuracyMeters }, geometry: { type: 'Point', coordinates: [s.longitude, s.latitude] } });
+          if (s.accuracyMeters > 100) continue;
+        }
+        put(s.latitude, s.longitude, (cell) => {
+          if (s.accuracyMeters != null) cell.acc.push(s.accuracyMeters);
+          if (s.satellitesUsed != null) cell.sat.push(s.satellitesUsed);
+          cell.n++;
+        });
+      }
+    },
+    () => ({ acc: [], sat: [], n: 0 }),
+    (cell) => cell.n >= MIN_CELL_POINTS,
+    (cell) => ({ acc: median(cell.acc) ?? -1, sat: median(cell.sat) ?? -1, n: cell.n }),
+  );
   const gaps: GeoJSON.Feature[] = calcs.flatMap((c) =>
     c.gaps.map((gp) => ({ type: 'Feature' as const, properties: { seconds: gp.seconds }, geometry: { type: 'Point' as const, coordinates: [gp.lon, gp.lat] } })),
   );
   return {
-    cells: { type: 'FeatureCollection', features },
+    cells,
     gaps: { type: 'FeatureCollection', features: gaps },
     coarse: { type: 'FeatureCollection', features: coarse },
   };
@@ -230,9 +313,9 @@ const interpolate = (prop: string, stops: [number, string][]) => ['interpolate',
 const LAYER_IDS: Record<MapLayer, string[]> = {
   routes: ['routes', 'routes-hover', 'routes-hit'],
   heat: ['heat'],
-  speed: ['speed', 'speed-outline'],
+  speed: [...levelIds('speed'), ...levelIds('speed-outline')],
   stops: ['stops'],
-  quality: ['quality', 'quality-outline', 'coarse', 'gaps'],
+  quality: [...levelIds('quality'), ...levelIds('quality-outline'), 'coarse', 'gaps'],
 };
 
 type Props = {
@@ -288,15 +371,24 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: 
       style: MAP_STYLE_URL,
       center: [19.04, 47.5],
       zoom: 10,
+      // North-up and flat: no rotating or tilting with the mouse, touch or keyboard.
+      pitch: 0,
+      maxPitch: 0,
+      bearing: 0,
+      dragRotate: false,
+      pitchWithRotate: false,
+      touchPitch: false,
       attributionControl: { compact: true },
     });
     mapRef.current = map;
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+    map.touchZoomRotate.disableRotation();
+    map.keyboard.disableRotation();
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false, visualizePitch: false }), 'top-right');
     const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, maxWidth: '240px', className: 'analytics-popup' });
     popupRef.current = popup;
 
     map.on('load', () => {
-      for (const id of ['routes', 'heat', 'speed', 'stops', 'quality', 'gaps', 'coarse']) map.addSource(id, { type: 'geojson', data: EMPTY });
+      for (const id of ['routes', 'heat', ...levelIds('speed'), 'stops', ...levelIds('quality'), 'gaps', 'coarse']) map.addSource(id, { type: 'geojson', data: EMPTY });
       const lineLayout = { 'line-join': 'round', 'line-cap': 'round' } as const;
       map.addLayer({ id: 'routes', type: 'line', source: 'routes', layout: lineLayout, paint: { 'line-color': colors.primary, 'line-width': 2.5, 'line-opacity': 0.35 } });
       map.addLayer({
@@ -335,10 +427,16 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: 
           ],
         },
       });
-      map.addLayer({ id: 'speed', type: 'fill', source: 'speed', paint: { 'fill-color': '#888', 'fill-opacity': 0.7 } });
-      map.addLayer({ id: 'speed-outline', type: 'line', source: 'speed', paint: { 'line-color': '#fff', 'line-width': 0.5, 'line-opacity': 0.6 } });
-      map.addLayer({ id: 'quality', type: 'fill', source: 'quality', paint: { 'fill-color': '#888', 'fill-opacity': 0.65 } });
-      map.addLayer({ id: 'quality-outline', type: 'line', source: 'quality', paint: { 'line-color': '#fff', 'line-width': 0.5, 'line-opacity': 0.6 } });
+      // One fill and one outline layer per grid level, each only in its zoom band.
+      for (const base of ['speed', 'quality']) {
+        GRID_LEVELS.forEach((lv, l) => {
+          const source = `${base}-${l}`;
+          const zoom = { minzoom: lv.minzoom, maxzoom: lv.maxzoom };
+          const opacity = base === 'speed' ? lv.opacity : lv.opacity - 0.05;
+          map.addLayer({ id: source, type: 'fill', source, ...zoom, paint: { 'fill-color': '#888', 'fill-opacity': opacity } });
+          map.addLayer({ id: `${base}-outline-${l}`, type: 'line', source, ...zoom, paint: { 'line-color': '#fff', 'line-width': 0.5, 'line-opacity': 0.6 } });
+        });
+      }
       map.addLayer({
         id: 'coarse',
         type: 'circle',
@@ -395,11 +493,13 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: 
         hide();
         onContextRef.current(id, e.originalEvent.clientX, e.originalEvent.clientY);
       });
-      map.on('mousemove', 'speed', (e) => {
-        const p = e.features?.[0]?.properties;
-        if (p) show(e, `<b>${Number(p.kmh).toFixed(0)} km/h</b> mean speed<br>${p.n} track points`);
-      });
-      map.on('mouseleave', 'speed', hide);
+      for (const id of levelIds('speed')) {
+        map.on('mousemove', id, (e) => {
+          const p = e.features?.[0]?.properties;
+          if (p) show(e, `<b>${Number(p.kmh).toFixed(0)} km/h</b> mean speed<br>${p.n} track points`);
+        });
+        map.on('mouseleave', id, hide);
+      }
       map.on('mousemove', 'stops', (e) => {
         const p = e.features?.[0]?.properties;
         if (p)
@@ -409,14 +509,16 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: 
           );
       });
       map.on('mouseleave', 'stops', hide);
-      map.on('mousemove', 'quality', (e) => {
-        const p = e.features?.[0]?.properties;
-        if (!p) return;
-        const acc = Number(p.acc) >= 0 ? `±${Number(p.acc).toFixed(1)} m` : '–';
-        const sat = Number(p.sat) >= 0 ? `${Number(p.sat)}` : '–';
-        show(e, `Median accuracy <b>${acc}</b><br>Median satellites used <b>${sat}</b><br>${p.n} fixes`);
-      });
-      map.on('mouseleave', 'quality', hide);
+      for (const id of levelIds('quality')) {
+        map.on('mousemove', id, (e) => {
+          const p = e.features?.[0]?.properties;
+          if (!p) return;
+          const acc = Number(p.acc) >= 0 ? `±${Number(p.acc).toFixed(1)} m` : '–';
+          const sat = Number(p.sat) >= 0 ? `${Number(p.sat)}` : '–';
+          show(e, `Median accuracy <b>${acc}</b><br>Median satellites used <b>${sat}</b><br>${p.n} fixes`);
+        });
+        map.on('mouseleave', id, hide);
+      }
       map.on('mousemove', 'gaps', (e) => {
         const p = e.features?.[0]?.properties;
         if (p) show(e, `<b>GPS gap</b><br>${formatDuration(Number(p.seconds))} without an accurate fix`);
@@ -453,9 +555,11 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: 
     const set = (id: string, fc: FC | undefined) => (map.getSource(id) as GeoJSONSource).setData(fc ?? EMPTY);
     set('routes', data.routes);
     set('heat', data.heat);
-    set('speed', data.speed);
+    for (const l of LEVELS) {
+      set(`speed-${l}`, data.speed?.[l]);
+      set(`quality-${l}`, data.quality?.[l]);
+    }
     set('stops', data.stops);
-    set('quality', data.quality);
     set('gaps', data.gaps);
     set('coarse', data.coarse);
     if (data.stops) {
@@ -467,17 +571,20 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
-    map.setPaintProperty('speed', 'fill-color', speedColorExpression(speedStops) as maplibregl.ExpressionSpecification);
+    for (const id of levelIds('speed')) map.setPaintProperty(id, 'fill-color', speedColorExpression(speedStops) as maplibregl.ExpressionSpecification);
   }, [speedStops, ready]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
     const prop = qualityBy === 'accuracy' ? 'acc' : 'sat';
-    map.setPaintProperty('quality', 'fill-color', interpolate(prop, qualityBy === 'accuracy' ? ACCURACY_STOPS : SATELLITE_STOPS) as maplibregl.ExpressionSpecification);
-    // Cells without the chosen value (-1) are hidden.
-    map.setFilter('quality', ['>=', ['get', prop], 0]);
-    map.setFilter('quality-outline', ['>=', ['get', prop], 0]);
+    const color = interpolate(prop, qualityBy === 'accuracy' ? ACCURACY_STOPS : SATELLITE_STOPS) as maplibregl.ExpressionSpecification;
+    for (const l of LEVELS) {
+      map.setPaintProperty(`quality-${l}`, 'fill-color', color);
+      // Cells without the chosen value (-1) are hidden.
+      map.setFilter(`quality-${l}`, ['>=', ['get', prop], 0]);
+      map.setFilter(`quality-outline-${l}`, ['>=', ['get', prop], 0]);
+    }
   }, [qualityBy, ready]);
 
   // Fit to the selection whenever its extent changes.
@@ -559,7 +666,7 @@ function MapLegend(props: {
     case 'speed':
       return (
         <>
-          <div className="legend-title">Mean speed · 150 m cells</div>
+          <div className="legend-title">Mean speed · cell size adapts to zoom</div>
           <Ramp stops={props.speedStops.map((s) => [s.kmh, s.color])} format={(v) => `${v.toFixed(0)}`} />
           <div className="legend-note">km/h; centred on the moving average</div>
         </>

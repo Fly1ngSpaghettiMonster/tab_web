@@ -16,10 +16,11 @@ export function AdminRoot() {
   const [adminKey, setAdminKey] = useState(loadAdminKey);
   const hash = useHash();
   if (!adminKey) return <AdminLogin onLogin={setAdminKey} />;
+  // The backend rejected the key: back to the login. (There is no Log out button; closing the tab forgets the key.)
   const logout = () => {
     clearAdminKey();
     setAdminKey(null);
   };
   if (hash === 'analytics') return <AnalyticsPage adminKey={adminKey} onUnauthorized={logout} />;
-  return <AdminApp adminKey={adminKey} selectedId={hash || null} onLogout={logout} />;
+  return <AdminApp adminKey={adminKey} selectedId={hash || null} onUnauthorized={logout} />;
 }

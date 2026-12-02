@@ -3,13 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Viewer } from '../App';
 import { VersionMark } from '../components/VersionMark';
 import { formatDuration } from '../geo/stats';
-import { clockShort } from '../time';
+import { clockShort, formatDay } from '../time';
 import { fetchAdminSessions, UnauthorizedError, type AdminSession } from './adminApi';
+import { AdminHeader, AdminNav } from './AdminNav';
 import { useDeleteJourney } from './useDeleteJourney';
 
 const REFRESH_MS = 30_000;
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
 
 const STATUS: Record<string, { label: string; className: string }> = {
   live: { label: 'Live', className: 'chip-live' },
@@ -25,10 +24,10 @@ const statusOf = (s: AdminSession) => (s.closedAt == null ? (s.pausedAt ? STATUS
 /**
  * Admin dashboard: every journey in the database, shared right now or not, with the same live
  * viewer as a share link. Lives at /admin (after the login, see AdminRoot) and /admin#<sessionId>,
- * so the browser's back button returns to the list. The Analytics pill opens /admin#analytics.
- * `onLogout`: Log out pressed, or the backend rejected the key.
+ * so the browser's back button returns to the list. The header's page switcher opens /admin#analytics.
+ * `onUnauthorized`: the backend rejected the key (back to the login).
  */
-export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string; selectedId: string | null; onLogout: () => void }) {
+export function AdminApp({ adminKey, selectedId, onUnauthorized }: { adminKey: string; selectedId: string | null; onUnauthorized: () => void }) {
   const [sessions, setSessions] = useState<AdminSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
@@ -39,8 +38,8 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   const knownRef = useRef(new Map<string, AdminSession>());
-  const onLogoutRef = useRef(onLogout);
-  onLogoutRef.current = onLogout;
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
 
   const load = useCallback(async () => {
     try {
@@ -53,7 +52,7 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
       setError(null);
     } catch (e) {
       if (e instanceof UnauthorizedError) {
-        onLogoutRef.current();
+        onUnauthorizedRef.current();
       } else {
         setError('Could not load the journeys. Retrying…');
       }
@@ -71,7 +70,7 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const del = useDeleteJourney({
     adminKey,
-    onUnauthorized: () => onLogoutRef.current(),
+    onUnauthorized: () => onUnauthorizedRef.current(),
     onDeleting: setDeletingId,
     // deletingId stays set: the hash change back to the list arrives a moment later.
     onDeleted: (id) => {
@@ -93,18 +92,7 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
   return (
     <div className={`admin ${selectedId ? 'has-selection' : ''}`}>
       <aside className="admin-list">
-        <header className="admin-head">
-          <div className="brand">TAB</div>
-          <span className="muted small">Admin · {sessions ? `${sessions.length} journeys` : 'loading…'}</span>
-        </header>
-        <div className="admin-actions">
-          <button className="pill pill-small pill-accent" onClick={() => (window.location.hash = 'analytics')}>
-            Analytics
-          </button>
-          <button className="pill pill-small" onClick={onLogout}>
-            Log out
-          </button>
-        </div>
+        <AdminHeader current="journeys" />
         <input
           className="admin-search"
           type="search"
@@ -135,7 +123,7 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
                   }
                 >
                   <div className="admin-item-row">
-                    <span className="admin-date">{dateFormat.format(start)}</span>
+                    <span className="admin-date">{formatDay(start)}</span>
                     <span className={`chip ${status.className}`}>{status.label}</span>
                   </div>
                   <div className="admin-item-row muted small">
@@ -166,11 +154,8 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
             key={`${selectedId} ${revision}`}
             join={{ method: 'AdminJoin', args: [adminKey, selectedId] }}
             notFound="This journey is not in the database (it may have passed the retention period)."
-            controls={
-              <button className="pill pill-back" onClick={() => open(null)}>
-                ← Journeys
-              </button>
-            }
+            // Narrow screens hide the list while a journey is open; the switcher's Journeys closes it.
+            controls={<AdminNav current="journeys" className="admin-nav-overlay" />}
           />
         ) : (
           <div className="admin-empty muted">Select a journey on the left.</div>

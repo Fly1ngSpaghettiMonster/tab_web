@@ -56,7 +56,7 @@ App
 - `401`: "Wrong key".
 - Anything else (offline, 429, 5xx): "Server unreachable, try again".
 
-Whenever an admin request later answers `401` (the key was changed, or the dashboard turned off), `AdminRoot` clears the key and shows the login again. **Log out** in the list header does the same.
+Whenever an admin request later answers `401` (the key was changed, or the dashboard turned off), `AdminRoot` clears the key and shows the login again. There is no Log out button: closing the tab forgets the key.
 
 Share links no longer ask the backend whether the token is the admin key: the token goes straight to `Join`.
 
@@ -297,7 +297,9 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 - **Address:** `/admin`, served by the same `index.html` as `/view` (nginx `location = /admin` and `/admin/`; in development a small Vite plugin in `vite.config.ts` rewrites `/admin…` page requests to `/view/index.html`). Assets stay under `/view/assets/`.
 - **`adminApi.ts`:** `GET /api/admin/sessions` and `DELETE /api/admin/sessions/{id}` (`deleteAdminSession`: 204 deleted, 404 already gone, both success; 401 → `UnauthorizedError`; anything else throws) with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
 - **`AdminLogin.tsx` / `AdminRoot.tsx`:** the login and the choice between login, list and analytics (§2).
-- **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#<sessionId>`, so Back returns to the list. On narrow screens only one side is shown, with a **← Journeys** pill to go back. The header has **Analytics** and **Log out** pills.
+- **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#<sessionId>`, so Back returns to the list. On narrow screens only one side is shown; while a journey is open, the page switcher sits over the viewer (the `Viewer`'s `controls`), and its **Journeys** button goes back to the list.
+- **Header and page switcher (`AdminNav.tsx`):** both admin pages start their left column with the same `AdminHeader`: the `TAB` brand followed by a segmented **Journeys | Analytics** pair (`.admin-nav`). The current page is filled blue (primary), the other white; a click sets the hash to `""` or `analytics` (so Journeys also closes an open journey). Same size, padding and column width (300 px) on both pages, so nothing moves when switching. There is no Log out button and no title or count line.
+- **Dates:** `formatDay` in `src/time.ts` gives `Wed 2026 Dec 02` (fixed English day and month names, zero-padded day, local time; the app's `formatDate` with the day name in front), so it doesn't depend on the browser's locale. Used in the journey list, the Analytics trip list, map tooltips (with `clockShort`) and the delete dialog. Only the chart axis and bucket labels keep short `Intl` formats.
 - **Open journeys** update live. Admins aren't tracked as viewers, so closing a share doesn't disconnect them.
 - **Closed journeys** load once (`closedAt` set in the snapshot) and show as ended. When the list shows that the open one was resumed, or got more samples by a later upload, it is loaded again.
 - **Uploaded** journeys were never shared live: the phone sent them after the trip.
@@ -313,13 +315,13 @@ Journey analytics and IoT pipeline monitoring for a date range. It replaces the 
   - **Speed bands** (0 · 1–30 · 30–50 · 50–90 · 90–130 · 130+ km/h): the time between consecutive track points, assigned by the later point's filtered speed. Steps across a pause (new segment) or a GPS gap (`isGap`) don't count. "0" is standing still (the filter's stationary flag or < 0.3 m/s); it is also the "stopped" share in the KPIs.
   - **Stops:** runs of standing-still track points (same rule) lasting at least 10 s, within one segment and without a gap.
   - **Latency:** `rx − t` per sample in log-scale bins (< 0.5 s … > 1 h). Negative values (the phone's clock ahead) fall into the first bin.
-- **`AnalyticsPage.tsx`:** filters on the left (date presets 7 d / 30 d / 60 d / all or a custom from–to, live/uploaded, a checkbox per trip; right-click a trip to delete it, §11); a drawer on narrow screens. The main column has the KPI tiles, the map, and the **Journeys** and **Pipeline (IoT health)** tabs. Loading, error (with Try again) and empty states. The ingest bucket is 15 min up to 2 days, 1 h up to 14 days, otherwise 6 h.
-- **`AnalyticsMap.tsx`:** one MapLibre map (positron style, same worker setup as `LiveMap`), fitted to the selected trips. All layers are added once; the switcher toggles their visibility and only the active layer's GeoJSON is built (`useMemo`) and pushed with `setData`.
+- **`AnalyticsPage.tsx`:** the shared header (§11) and the filters on the left (date presets 7 d / 30 d / 60 d / all or a custom from–to, live/uploaded, a checkbox per trip showing `Wed 2026 Dec 02` and `14:05 – 14:47 · 00:42:10 · 23.40 km`, i.e. first and last sample time, duration and distance; right-click a trip to delete it, §11); a drawer on narrow screens, where a top bar keeps the brand, the page switcher and a **Filters** button visible. The main column has the KPI tiles, the map, and the **Journeys** and **Pipeline (IoT health)** tabs. Loading, error (with Try again) and empty states. The ingest bucket is 15 min up to 2 days, 1 h up to 14 days, otherwise 6 h.
+- **`AnalyticsMap.tsx`:** one MapLibre map (positron style, same worker setup as `LiveMap`), fitted to the selected trips. It is always north-up and flat: `pitch`/`maxPitch`/`bearing` 0, `dragRotate`, `pitchWithRotate` and `touchPitch` off, rotation disabled for touch and keyboard, and the zoom buttons without compass. All layers are added once; the switcher toggles their visibility and only the active layer's GeoJSON is built (`useMemo`) and pushed with `setData`.
   - *Routes:* each trip's smooth route parts, 2.5 px at 35 % opacity, so roads driven often look darker. A wide invisible line catches the hover (highlight + date, km, duration); a click opens `#<sessionId>`; a right-click offers to delete the trip (§11).
   - *Heatmap:* track points pre-binned into 20 m cells (weight = points, about seconds spent), MapLibre `heatmap`.
-  - *Speed grid:* about 150 m square cells (degrees from metres with the cosine of the mean latitude), mean filtered speed, coloured with the app's `speedScale` anchored on the selection's moving average and top speed. Cells with fewer than 3 points are left out.
+  - *Speed grid:* square cells in four resolutions, binned once (`multiGrid`): about 150 m, 600 m, 2.4 km and 9.6 km (each 4×4 cells of the previous; degrees from metres with the cosine of the mean latitude). Each level has its own source and fill layer, shown only in its zoom band (≥ 14, 12–14, 9.5–12, < 9.5), so cells are visible at every zoom, down to the whole country, and get finer when zooming in. Coarser levels are slightly more transparent. The value is the time-weighted mean of the filtered speed (each track point weighs the time since the previous one, at most 10 s, 1 s after a pause or GPS gap), coloured with the app's `speedScale` anchored on the selection's moving average and top speed. A finest cell needs at least 3 points; a coarser cell needs at least one shown cell of the level below.
   - *Stops:* stops of all trips merged greedily (longest first) within 30 m. Circle area grows with the total stop time (sqrt); colour by the number of distinct trips.
-  - *GPS quality:* the same grid over the raw samples (including coarse ones up to 100 m), median accuracy (green ≤ 5 m, red ≥ 25 m) or median satellites used. Red markers where a GPS gap starts, grey dots for coarse fixes (> 25 m, up to 500 m).
+  - *GPS quality:* the same multi-resolution grid over the raw samples (including coarse ones up to 100 m), median accuracy (green ≤ 5 m, red ≥ 25 m) or median satellites used. Red markers where a GPS gap starts, grey dots for coarse fixes (> 25 m, up to 500 m).
 - **`charts/`:** small inline-SVG charts (`BarChart`, `Histogram`, `Scatter`, `Donut`), sized with a `ResizeObserver` like `SpeedGraph`, with hover tooltips. Live and uploaded series and the close reasons use a fixed colour set checked for colour-blind separation (`charts/common.tsx`).
 
 ## 12. Build and serving
@@ -343,9 +345,9 @@ main.tsx
    │   └─ Viewer (Join)
    └─ AdminRoot (useHash)           /admin…
        ├─ AdminLogin                key input (+ VersionMark)
-       ├─ AdminApp                  journey list, polling, right-click delete (+ VersionMark while no journey is open)
+       ├─ AdminApp                  AdminHeader, journey list, polling, right-click delete (+ VersionMark while no journey is open)
        │   └─ Viewer (AdminJoin)
-       └─ AnalyticsPage             filters, KPIs, charts (+ VersionMark)
+       └─ AnalyticsPage             AdminHeader, filters, KPIs, charts (+ VersionMark)
            └─ AnalyticsMap          routes · heatmap · speed grid · stops · GPS quality
 
 Viewer
@@ -356,7 +358,7 @@ Viewer
 ├─ LiveMap        position, routes, coarse lines, following, popup
 ├─ StatusCard     samples, status                (whole trip, ticks every second)
 ├─ VersionMark    web and API version            (below the card)
-├─ top pills      LIVE/ENDED · Go live · Recenter · (admin) ← Journeys
+├─ top pills      LIVE/ENDED · Go live · Recenter · (admin, narrow) Journeys | Analytics
 ├─ SpeedGraph     track, stops, cursor           (scrubs too)
 └─ Timeline       start, end, cursor             (scrubs)
 ```
