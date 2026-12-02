@@ -4,6 +4,8 @@ import { VersionMark } from '../../components/VersionMark';
 import { formatDuration, km, kmh } from '../../geo/stats';
 import { colors } from '../../theme';
 import { UnauthorizedError } from '../adminApi';
+import type { JourneyInfo } from '../ConfirmDeleteDialog';
+import { useDeleteJourney } from '../useDeleteJourney';
 import { AnalyticsMap, tripLabel } from './AnalyticsMap';
 import { fetchPipeline, fetchTrips, type LatencyStats, type PipelineData, type Range, type Trip } from './analyticsApi';
 import { BarChart } from './charts/BarChart';
@@ -87,6 +89,8 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
   const [attempt, setAttempt] = useState(0);
   const [trips, setTrips] = useState<Load<Trip[]>>({ state: 'loading' });
   const [pipeline, setPipeline] = useState<Load<PipelineData>>({ state: 'loading' });
+  // Bumped after a delete: the pipeline aggregates are refetched, the trips are just filtered.
+  const [pipelineRev, setPipelineRev] = useState(0);
   const unauthorizedRef = useRef(onUnauthorized);
   unauthorizedRef.current = onUnauthorized;
 
@@ -126,7 +130,7 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
       },
     );
     return () => abort.abort();
-  }, [adminKey, stableRange, bucketMinutes, attempt, fail]);
+  }, [adminKey, stableRange, bucketMinutes, attempt, pipelineRev, fail]);
 
   // Trips of the chosen type, newest first.
   const visible = useMemo(() => {
@@ -136,6 +140,36 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
   const selected = useMemo(() => new Set(visible.filter((t) => !excluded.has(t.session.sessionId)).map((t) => t.session.sessionId)), [visible, excluded]);
   const { all, chosen, summary } = useAnalytics(tripData, selected);
   const calcById = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
+
+  // Right-click delete on a trip row or a route on the map: the trip is dropped from the loaded data,
+  // so the map, KPIs and charts update without reloading all samples.
+  const del = useDeleteJourney({
+    adminKey,
+    onUnauthorized: () => unauthorizedRef.current(),
+    onDeleted: (id) => {
+      setTrips((prev) => (prev.state === 'ok' ? { state: 'ok', data: prev.data.filter((t) => t.session.sessionId !== id) } : prev));
+      setPipelineRev((r) => r + 1);
+    },
+  });
+  const infoOf = (id: string): JourneyInfo | null => {
+    const c = calcById.get(id);
+    const t = c?.trip ?? tripData?.find((x) => x.session.sessionId === id);
+    if (!t) return null;
+    const s = t.session;
+    const start = c?.startMs ?? Date.parse(s.firstSampleUtc ?? s.startedAtUtc);
+    const end = s.lastSampleUtc ? Date.parse(s.lastSampleUtc) : null;
+    return {
+      sessionId: id,
+      startMs: start,
+      durationSeconds: c ? c.stats.durationSeconds : end != null ? (end - start) / 1000 : null,
+      km: c ? km(c.stats.distanceMeters) : null,
+      samples: t.samples.length || s.sampleCount,
+    };
+  };
+  const tripMenu = (id: string, x: number, y: number) => {
+    const info = infoOf(id);
+    if (info) del.openMenuAt(x, y, info);
+  };
 
   const openTrip = (id: string) => {
     window.location.hash = id;
@@ -206,7 +240,13 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
             const id = t.session.sessionId;
             return (
               <li key={id}>
-                <label className={selected.has(id) ? 'checked' : ''}>
+                <label
+                  className={selected.has(id) ? 'checked' : ''}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    tripMenu(id, e.clientX, e.clientY);
+                  }}
+                >
                   <input type="checkbox" checked={selected.has(id)} onChange={() => toggle(id)} />
                   <span className="trip-main">
                     <span className="trip-date">{c ? dayFormat.format(c.startMs) : '…'}</span>
@@ -248,7 +288,7 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
     body = (
       <>
         <Kpis summary={summary} onOpenTrip={openTrip} />
-        <AnalyticsMap calcs={chosen} summary={summary} onOpenTrip={openTrip} />
+        <AnalyticsMap calcs={chosen} summary={summary} onOpenTrip={openTrip} onTripContextMenu={tripMenu} />
       </>
     );
   }
@@ -289,6 +329,7 @@ export function AnalyticsPage({ adminKey, onUnauthorized }: { adminKey: string; 
           <PipelineCharts pipeline={pipeline} summary={summary} all={all} bucketMinutes={bucketMinutes} range={stableRange} onRetry={() => setAttempt((a) => a + 1)} />
         )}
       </main>
+      {del.ui}
     </div>
   );
 }

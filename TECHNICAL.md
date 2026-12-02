@@ -295,12 +295,13 @@ An inline SVG at the bottom left: speed (km/h) over time, as one continuous line
 ## 11. Admin dashboard (`src/admin/`)
 
 - **Address:** `/admin`, served by the same `index.html` as `/view` (nginx `location = /admin` and `/admin/`; in development a small Vite plugin in `vite.config.ts` rewrites `/admin…` page requests to `/view/index.html`). Assets stay under `/view/assets/`.
-- **`adminApi.ts`:** `GET /api/admin/sessions` with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
+- **`adminApi.ts`:** `GET /api/admin/sessions` and `DELETE /api/admin/sessions/{id}` (`deleteAdminSession`: 204 deleted, 404 already gone, both success; 401 → `UnauthorizedError`; anything else throws) with `X-Admin-Key`, plus the key storage in `sessionStorage` (it survives reloads of the tab, not closing it).
 - **`AdminLogin.tsx` / `AdminRoot.tsx`:** the login and the choice between login, list and analytics (§2).
 - **`AdminApp.tsx`:** a journey list on the left (refreshed every 30 s, filterable by session or trip ID) and the normal `Viewer` on the right, opened with `AdminJoin(adminKey, sessionId)`. Selecting a journey sets `#<sessionId>`, so Back returns to the list. On narrow screens only one side is shown, with a **← Journeys** pill to go back. The header has **Analytics** and **Log out** pills.
 - **Open journeys** update live. Admins aren't tracked as viewers, so closing a share doesn't disconnect them.
 - **Closed journeys** load once (`closedAt` set in the snapshot) and show as ended. When the list shows that the open one was resumed, or got more samples by a later upload, it is loaded again.
 - **Uploaded** journeys were never shared live: the phone sent them after the trip.
+- **Deleting a journey** (`useDeleteJourney.tsx`, `JourneyContextMenu.tsx`, `ConfirmDeleteDialog.tsx`; admin only, never under `/view`): right-click (long-press on Android Chrome) a row in the journey list, a trip row in the Analytics list or a route on the Analytics map's Routes layer. A small `role="menu"` at the cursor (kept inside the viewport; closed on outside press, Esc, scroll, wheel, resize) offers **Delete journey permanently…**. It opens a modal `role="dialog"` (`aria-modal`, Cancel focused, Tab cycles between the two buttons, Esc / backdrop cancels) with the start, duration, km (Analytics only), sample count and a short session id. While the request runs both buttons are disabled and Delete reads "Deleting…"; an error is shown in the dialog. After success: a "Journey deleted" toast, the list is reloaded at once (Analytics drops the trip from its loaded data and refetches the pipeline aggregates), and if it was the open journey, `/admin` is opened. Deleting an open (live) journey makes the server close it as `revoked` first; the admin viewer of that journey is hidden ("Deleting this journey…") while the request runs, so no "stopped sharing" banner flashes.
 - **Key rejected later** (e.g. after a change): the key is cleared and the login is shown again.
 
 ### 11.1 Analytics (`src/admin/analytics/`, `/admin#analytics`)
@@ -312,9 +313,9 @@ Journey analytics and IoT pipeline monitoring for a date range. It replaces the 
   - **Speed bands** (0 · 1–30 · 30–50 · 50–90 · 90–130 · 130+ km/h): the time between consecutive track points, assigned by the later point's filtered speed. Steps across a pause (new segment) or a GPS gap (`isGap`) don't count. "0" is standing still (the filter's stationary flag or < 0.3 m/s); it is also the "stopped" share in the KPIs.
   - **Stops:** runs of standing-still track points (same rule) lasting at least 10 s, within one segment and without a gap.
   - **Latency:** `rx − t` per sample in log-scale bins (< 0.5 s … > 1 h). Negative values (the phone's clock ahead) fall into the first bin.
-- **`AnalyticsPage.tsx`:** filters on the left (date presets 7 d / 30 d / 60 d / all or a custom from–to, live/uploaded, a checkbox per trip); a drawer on narrow screens. The main column has the KPI tiles, the map, and the **Journeys** and **Pipeline (IoT health)** tabs. Loading, error (with Try again) and empty states. The ingest bucket is 15 min up to 2 days, 1 h up to 14 days, otherwise 6 h.
+- **`AnalyticsPage.tsx`:** filters on the left (date presets 7 d / 30 d / 60 d / all or a custom from–to, live/uploaded, a checkbox per trip; right-click a trip to delete it, §11); a drawer on narrow screens. The main column has the KPI tiles, the map, and the **Journeys** and **Pipeline (IoT health)** tabs. Loading, error (with Try again) and empty states. The ingest bucket is 15 min up to 2 days, 1 h up to 14 days, otherwise 6 h.
 - **`AnalyticsMap.tsx`:** one MapLibre map (positron style, same worker setup as `LiveMap`), fitted to the selected trips. All layers are added once; the switcher toggles their visibility and only the active layer's GeoJSON is built (`useMemo`) and pushed with `setData`.
-  - *Routes:* each trip's smooth route parts, 2.5 px at 35 % opacity, so roads driven often look darker. A wide invisible line catches the hover (highlight + date, km, duration); a click opens `#<sessionId>`.
+  - *Routes:* each trip's smooth route parts, 2.5 px at 35 % opacity, so roads driven often look darker. A wide invisible line catches the hover (highlight + date, km, duration); a click opens `#<sessionId>`; a right-click offers to delete the trip (§11).
   - *Heatmap:* track points pre-binned into 20 m cells (weight = points, about seconds spent), MapLibre `heatmap`.
   - *Speed grid:* about 150 m square cells (degrees from metres with the cosine of the mean latitude), mean filtered speed, coloured with the app's `speedScale` anchored on the selection's moving average and top speed. Cells with fewer than 3 points are left out.
   - *Stops:* stops of all trips merged greedily (longest first) within 30 m. Circle area grows with the total stop time (sqrt); colour by the number of distinct trips.
@@ -342,7 +343,7 @@ main.tsx
    │   └─ Viewer (Join)
    └─ AdminRoot (useHash)           /admin…
        ├─ AdminLogin                key input (+ VersionMark)
-       ├─ AdminApp                  journey list, polling (+ VersionMark while no journey is open)
+       ├─ AdminApp                  journey list, polling, right-click delete (+ VersionMark while no journey is open)
        │   └─ Viewer (AdminJoin)
        └─ AnalyticsPage             filters, KPIs, charts (+ VersionMark)
            └─ AnalyticsMap          routes · heatmap · speed grid · stops · GPS quality

@@ -21,6 +21,8 @@ The same site also holds the **admin area** at `https://tab.aabder.xyz/admin`:
 | `/admin#<sessionId>` | One journey in the same viewer |
 | `/admin#analytics` | **Analytics**: journey statistics over a date range (map layers for routes, time spent, speed, stops and GPS quality; speed bands; distance vs duration) and the IoT pipeline's health (end-to-end latency, ingest rate, how sessions end). It replaces the Grafana dashboard. |
 
+**Deleting a journey** (e.g. a duplicate): right-click it (long-press on a phone) in the journey list, the Analytics trip list or on its route on the Analytics map, choose **Delete journey permanently…** and confirm. It removes the journey and all its GPS samples from the server for good; the copy on the phone stays. The share viewer under `/view` has no delete.
+
 The admin key is typed into the login screen and kept in `sessionStorage`, so it survives reloads of the tab but not closing it. **Log out** forgets it. An admin key put after `/view#` no longer opens anything ("Link not available").
 
 The backend (`tab_service`) only stores raw GPS samples. The viewer derives everything with `src/geo/track.ts`, `gaps.ts`, `spline.ts`, `playback.ts`, `stats.ts` and `speedColors.ts`. These are copies of the same files in `tab_mobile/src/geo/`. **Keep them in sync** so the route and numbers on the web match the app:

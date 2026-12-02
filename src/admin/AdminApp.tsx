@@ -5,6 +5,7 @@ import { VersionMark } from '../components/VersionMark';
 import { formatDuration } from '../geo/stats';
 import { clockShort } from '../time';
 import { fetchAdminSessions, UnauthorizedError, type AdminSession } from './adminApi';
+import { useDeleteJourney } from './useDeleteJourney';
 
 const REFRESH_MS = 30_000;
 
@@ -65,6 +66,20 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
     return () => clearInterval(t);
   }, [load]);
 
+  // Right-click delete. While the open journey is being deleted its viewer is hidden, so the
+  // "revoked" close the server sends first doesn't flash a banner.
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const del = useDeleteJourney({
+    adminKey,
+    onUnauthorized: () => onLogoutRef.current(),
+    onDeleting: setDeletingId,
+    // deletingId stays set: the hash change back to the list arrives a moment later.
+    onDeleted: (id) => {
+      setSessions((prev) => prev?.filter((s) => s.sessionId !== id) ?? prev);
+      load();
+    },
+  });
+
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!sessions || !q) return sessions ?? [];
@@ -106,7 +121,19 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
             const end = s.lastSampleUtc ? Date.parse(s.lastSampleUtc) : null;
             return (
               <li key={s.sessionId}>
-                <button className={`admin-item ${s.sessionId === selectedId ? 'selected' : ''}`} onClick={() => open(s.sessionId)}>
+                <button
+                  className={`admin-item ${s.sessionId === selectedId ? 'selected' : ''}`}
+                  onClick={() => open(s.sessionId)}
+                  onContextMenu={(e) =>
+                    del.openMenu(e, {
+                      sessionId: s.sessionId,
+                      startMs: start,
+                      durationSeconds: end != null ? (end - start) / 1000 : null,
+                      km: null,
+                      samples: s.sampleCount,
+                    })
+                  }
+                >
                   <div className="admin-item-row">
                     <span className="admin-date">{dateFormat.format(start)}</span>
                     <span className={`chip ${status.className}`}>{status.label}</span>
@@ -132,7 +159,9 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
         {!selectedId && <VersionMark />}
       </aside>
       <main className="admin-main">
-        {selectedId ? (
+        {selectedId && selectedId === deletingId ? (
+          <div className="admin-empty muted">Deleting this journey…</div>
+        ) : selectedId ? (
           <Viewer
             key={`${selectedId} ${revision}`}
             join={{ method: 'AdminJoin', args: [adminKey, selectedId] }}
@@ -147,6 +176,7 @@ export function AdminApp({ adminKey, selectedId, onLogout }: { adminKey: string;
           <div className="admin-empty muted">Select a journey on the left.</div>
         )}
       </main>
+      {del.ui}
     </div>
   );
 }

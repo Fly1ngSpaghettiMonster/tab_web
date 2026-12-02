@@ -64,3 +64,14 @@ export function clearAdminKey() {
     /* ignore */
   }
 }
+
+/**
+ * DELETE /api/admin/sessions/{id}: removes the journey and all its samples from the server.
+ * 204 deleted, 404 already gone (both count as success); 401 throws UnauthorizedError.
+ */
+export async function deleteAdminSession(key: string, id: string): Promise<void> {
+  const res = await fetch(`/api/admin/sessions/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'X-Admin-Key': key }, cache: 'no-store' });
+  if (res.status === 401) throw new UnauthorizedError('unauthorized');
+  if (res.ok || res.status === 404) return;
+  throw new Error(`HTTP ${res.status}`);
+}

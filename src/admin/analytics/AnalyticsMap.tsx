@@ -239,10 +239,12 @@ type Props = {
   calcs: TripCalc[];
   summary: Summary;
   onOpenTrip: (id: string) => void;
+  /** Right-click (or long-press) on a route: the trip's id and the cursor's client coordinates. */
+  onTripContextMenu?: (id: string, x: number, y: number) => void;
 };
 
 /** The analytics map: all selected journeys at once, as one of five layers. */
-export function AnalyticsMap({ calcs, summary, onOpenTrip }: Props) {
+export function AnalyticsMap({ calcs, summary, onOpenTrip, onTripContextMenu }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -251,6 +253,8 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip }: Props) {
   const [qualityBy, setQualityBy] = useState<'accuracy' | 'satellites'>('accuracy');
   const onOpenRef = useRef(onOpenTrip);
   onOpenRef.current = onOpenTrip;
+  const onContextRef = useRef(onTripContextMenu);
+  onContextRef.current = onTripContextMenu;
 
   // The app's speed colours, anchored at the moving average and top speed of the selection.
   const speedStops: SpeedStop[] = useMemo(
@@ -382,6 +386,14 @@ export function AnalyticsMap({ calcs, summary, onOpenTrip }: Props) {
       map.on('click', 'routes-hit', (e) => {
         const id = e.features?.[0]?.properties?.id;
         if (typeof id === 'string') onOpenRef.current(id);
+      });
+      map.on('contextmenu', 'routes-hit', (e) => {
+        const id = e.features?.[0]?.properties?.id;
+        if (typeof id !== 'string' || !onContextRef.current) return;
+        e.preventDefault();
+        e.originalEvent.preventDefault();
+        hide();
+        onContextRef.current(id, e.originalEvent.clientX, e.originalEvent.clientY);
       });
       map.on('mousemove', 'speed', (e) => {
         const p = e.features?.[0]?.properties;
